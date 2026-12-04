@@ -149,6 +149,12 @@ def save_gemini_thinking_level(level: str):
     if lvl in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"):
         save_ai_setting("gemini_thinking_level", lvl)
 
+PAID_ONLY_GEMINI_MODELS = ("gemini-4-neon", "gemini-4-carbon")
+
+def is_paid_only_gemini_model(model_name: Optional[str]) -> bool:
+    m = (model_name or "").lower().strip()
+    return any(pm in m for pm in PAID_ONLY_GEMINI_MODELS)
+
 def build_gemini_generation_config(
     model_name: str,
     desired_level: Optional[str] = None,
@@ -157,7 +163,8 @@ def build_gemini_generation_config(
 ) -> dict:
     """
     Builds generationConfig safely per model family so invalid thinkingLevel never causes HTTP 400.
-    - gemini-4-*: supports LOW, MEDIUM, HIGH, XHIGH (clamp MINIMAL -> LOW; omit temperature)
+    - gemini-4-carbon: supports LOW, MEDIUM, HIGH (clamp MINIMAL -> LOW, XHIGH -> HIGH; omit temperature)
+    - gemini-4-neon / gemini-4-hydrogen (other gemini-4-*): supports LOW, MEDIUM, HIGH, XHIGH (clamp MINIMAL -> LOW; omit temperature)
     - gemini-3.8-*: supports LOW, MEDIUM, HIGH (clamp MINIMAL -> LOW, XHIGH -> HIGH; omit temperature)
     - gemini-3.6-*, gemini-3.5-*, gemini-3.1-*: supports MINIMAL, LOW, MEDIUM, HIGH (clamp XHIGH -> HIGH; omit temperature)
     - Legacy / *-latest aliases: include temperature: 0.35 only if needed and handle HTTP 400 defensively.
@@ -176,7 +183,19 @@ def build_gemini_generation_config(
         else:
             max_tokens = 8192
 
-    if "gemini-4" in m:
+    if "gemini-4-carbon" in m:
+        if level == "MINIMAL":
+            clamped = "LOW"
+        elif level == "XHIGH":
+            clamped = "HIGH"
+        else:
+            clamped = level
+        return {
+            "response_mime_type": response_mime_type,
+            "maxOutputTokens": max_tokens,
+            "thinkingConfig": {"thinkingLevel": clamped}
+        }
+    elif "gemini-4" in m:
         clamped = "LOW" if level == "MINIMAL" else level
         return {
             "response_mime_type": response_mime_type,
@@ -238,6 +257,49 @@ def get_key_tiers_to_try(user: Optional[dict] = None, custom_key: Optional[str] 
             tiers.append(("paid", paid_key))
 
     return tiers
+
+def build_tier_model_plan(
+    key_tiers: List[Tuple[str, str]],
+    preferred_model: str,
+    all_candidates: List[str],
+    max_models_per_tier: int = 2
+) -> Tuple[List[Tuple[str, str, str]], Optional[str]]:
+    """
+    Builds ordered list of (tier_name, api_key, model_name) attempts.
+    - Paid-only models (gemini-4-neon, gemini-4-carbon) are NEVER attempted on the 'free' tier.
+    - If preferred_model is paid-only and a 'paid' (or 'custom') key is present, prioritize paid tier first.
+    - If preferred_model is paid-only and only a 'free' key is available, skip paid-only models and return a note.
+    """
+    pref = (preferred_model or "").strip()
+    pref_is_paid_only = is_paid_only_gemini_model(pref)
+
+    ordered_tiers = list(key_tiers)
+    paid_skip_note: Optional[str] = None
+
+    if pref_is_paid_only:
+        has_paid = any(t in ("paid", "custom") for t, _ in ordered_tiers)
+        if has_paid:
+            ordered_tiers.sort(key=lambda pair: 0 if pair[0] in ("paid", "custom") else 1)
+        else:
+            paid_skip_note = (
+                f"Model '{pref}' vyžaduje placený (Paid) Gemini API klíč — použit bezplatný záložní model."
+            )
+
+    plan: List[Tuple[str, str, str]] = []
+    for tier_name, api_key in ordered_tiers:
+        tier_models: List[str] = []
+        source_list = ([pref] if pref else []) + [m for m in all_candidates if m != pref]
+        for m in source_list:
+            if tier_name == "free" and is_paid_only_gemini_model(m):
+                continue
+            if m not in tier_models:
+                tier_models.append(m)
+            if len(tier_models) >= max_models_per_tier:
+                break
+        for m in tier_models:
+            plan.append((tier_name, api_key, m))
+
+    return plan, paid_skip_note
 
 def extract_gemini_response_text(data: dict) -> Tuple[Optional[str], Optional[str]]:
     """
@@ -449,8 +511,8 @@ def get_candidate_models(preferred: Optional[str] = None) -> List[str]:
     if pref:
         candidates.append(pref)
     for m in [
-        "gemini-4-hydrogen",
         "gemini-3.8-flash",
+        "gemini-4-hydrogen",
         "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
@@ -510,30 +572,31 @@ Napiš to stručně, jasně, v bodech a odrážkách, bez zbytečné omáčky.
     if not key_tiers:
         return raw_text[:20000]
 
-    models_to_try = get_candidate_models()
-    for tier_name, api_key in key_tiers:
-        for m in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}"
-            cfg = build_gemini_generation_config(m, "LOW", "text/plain", max_output_tokens=8192)
-            try:
-                async with httpx.AsyncClient(timeout=120.0) as client:
+    preferred_model = (get_ai_setting("gemini_model") or get_ai_setting("ai_model", "gemini-3.8-flash")).strip()
+    all_candidates = get_candidate_models(preferred_model)
+    plan, _ = build_tier_model_plan(key_tiers, preferred_model, all_candidates, max_models_per_tier=3)
+    for tier_name, api_key, m in plan:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}"
+        cfg = build_gemini_generation_config(m, "LOW", "text/plain", max_output_tokens=8192)
+        try:
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                resp = await client.post(url, json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": cfg
+                })
+                if resp.status_code == 400 and "thinkingConfig" in cfg:
                     resp = await client.post(url, json={
                         "contents": [{"parts": [{"text": prompt}]}],
-                        "generationConfig": cfg
+                        "generationConfig": {"response_mime_type": "text/plain", "temperature": 0.2}
                     })
-                    if resp.status_code == 400 and "thinkingConfig" in cfg:
-                        resp = await client.post(url, json={
-                            "contents": [{"parts": [{"text": prompt}]}],
-                            "generationConfig": {"response_mime_type": "text/plain", "temperature": 0.2}
-                        })
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        rubric, extract_err = extract_gemini_response_text(data)
-                        if rubric:
-                            return rubric
-            except Exception as e:
-                print(f"Error generating rubric with {m} ({tier_name}):", e)
-                continue
+                if resp.status_code == 200:
+                    data = resp.json()
+                    rubric, extract_err = extract_gemini_response_text(data)
+                    if rubric:
+                        return rubric
+        except Exception as e:
+            print(f"Error generating rubric with {m} ({tier_name}):", e)
+            continue
     return raw_text[:20000]
 
 async def run_background_ai_analysis(
@@ -876,11 +939,8 @@ ZÁVAZNÁ PRAVIDLA:
     desired_thinking = (thinking_level or get_gemini_thinking_level("analysis")).strip().upper()
     preferred_model = (custom_model or get_ai_setting("gemini_model") or get_ai_setting("ai_model", "gemini-4-hydrogen")).strip()
     all_candidates = get_candidate_models(custom_model)
-    # Try preferred model + at most 1 fallback model to keep execution quick and avoid timeouts
-    models_to_try = [preferred_model]
-    for m in all_candidates:
-        if m not in models_to_try and len(models_to_try) < 2:
-            models_to_try.append(m)
+    attempt_plan, paid_skip_note = build_tier_model_plan(key_tiers, preferred_model, all_candidates, max_models_per_tier=2)
+    models_to_try = list(dict.fromkeys(m for _, _, m in attempt_plan))
 
     parts = []
     if pdf_b64:
@@ -895,102 +955,103 @@ ZÁVAZNÁ PRAVIDLA:
     last_error = None
     fallback_note = None
 
-    for tier_name, api_key in key_tiers:
-        for model_name in models_to_try:
-            # Fallback model uses LOW thinking level to guarantee fast response without timeouts
-            effective_thinking = "LOW" if model_name != preferred_model else desired_thinking
-            cfg = build_gemini_generation_config(model_name, effective_thinking, "application/json")
-            gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-            payload = {
-                "contents": [{"parts": parts}],
-                "generationConfig": cfg
-            }
-            analysis_timeout = 180.0
-            max_attempts = 2 if model_name == preferred_model else 1
-            for attempt in range(max_attempts):
-                try:
-                    async with httpx.AsyncClient(timeout=analysis_timeout) as client:
-                        resp = await client.post(gemini_url, json=payload)
-                        if resp.status_code == 400 and "thinkingConfig" in cfg:
-                            # Defensive retry without thinkingConfig if model rejects it
-                            fallback_cfg = dict(cfg)
-                            fallback_cfg.pop("thinkingConfig", None)
-                            fallback_cfg["temperature"] = 0.35
-                            resp = await client.post(gemini_url, json={
-                                "contents": [{"parts": parts}],
-                                "generationConfig": fallback_cfg
-                            })
-                        if resp.status_code == 400 and pdf_b64:
-                            # Fallback to text-only payload if multimodal inline_data is rejected
-                            text_payload = {
-                                "contents": [{"parts": [{"text": prompt}]}],
-                                "generationConfig": cfg
-                            }
-                            resp = await client.post(gemini_url, json=text_payload)
-                        if resp.status_code == 200:
-                            data = resp.json()
-                            raw_text, extract_err = extract_gemini_response_text(data)
-                            if extract_err or not raw_text:
-                                last_error = f"{model_name} ({tier_name}): {extract_err or 'Prázdný text'}"
-                                continue
-                            parsed = robust_json_loads(raw_text)
+    for tier_name, api_key, model_name in attempt_plan:
+        # Fallback model uses LOW thinking level to guarantee fast response without timeouts
+        effective_thinking = "LOW" if model_name != preferred_model else desired_thinking
+        cfg = build_gemini_generation_config(model_name, effective_thinking, "application/json")
+        gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        payload = {
+            "contents": [{"parts": parts}],
+            "generationConfig": cfg
+        }
+        analysis_timeout = 180.0
+        max_attempts = 2 if model_name == preferred_model else 1
+        for attempt in range(max_attempts):
+            try:
+                async with httpx.AsyncClient(timeout=analysis_timeout) as client:
+                    resp = await client.post(gemini_url, json=payload)
+                    if resp.status_code == 400 and "thinkingConfig" in cfg:
+                        # Defensive retry without thinkingConfig if model rejects it
+                        fallback_cfg = dict(cfg)
+                        fallback_cfg.pop("thinkingConfig", None)
+                        fallback_cfg["temperature"] = 0.35
+                        resp = await client.post(gemini_url, json={
+                            "contents": [{"parts": parts}],
+                            "generationConfig": fallback_cfg
+                        })
+                    if resp.status_code == 400 and pdf_b64:
+                        # Fallback to text-only payload if multimodal inline_data is rejected
+                        text_payload = {
+                            "contents": [{"parts": [{"text": prompt}]}],
+                            "generationConfig": cfg
+                        }
+                        resp = await client.post(gemini_url, json=text_payload)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        raw_text, extract_err = extract_gemini_response_text(data)
+                        if extract_err or not raw_text:
+                            last_error = f"{model_name} ({tier_name}): {extract_err or 'Prázdný text'}"
+                            continue
+                        parsed = robust_json_loads(raw_text)
 
-                            notes = []
-                            if tier_name == "paid" and len(key_tiers) > 1:
-                                notes.append("Placený API klíč (Paid tier fallback)")
-                            if model_name != preferred_model:
-                                notes.append(f"Záložní model '{model_name}' (požadovaný '{preferred_model}' selhal: {last_error})")
-                            fallback_note = "; ".join(notes) if notes else None
+                        notes = []
+                        if paid_skip_note:
+                            notes.append(paid_skip_note)
+                        if tier_name == "paid" and len(key_tiers) > 1 and not is_paid_only_gemini_model(preferred_model):
+                            notes.append("Placený API klíč (Paid tier fallback)")
+                        if model_name != preferred_model and not paid_skip_note:
+                            notes.append(f"Záložní model '{model_name}' (požadovaný '{preferred_model}' selhal: {last_error})")
+                        fallback_note = "; ".join(notes) if notes else None
 
-                            log_event(
-                                level="INFO",
-                                category="ai",
-                                action="ai_analysis_success",
-                                details=f"Úspěšná AI analýza protokolu #{proto_id} modelem {model_name} ({tier_name} klíč, {len(parsed.get('annotations', []))} anotací, {len(parsed.get('deductions', []))} srážek)."
-                            )
+                        log_event(
+                            level="INFO",
+                            category="ai",
+                            action="ai_analysis_success",
+                            details=f"Úspěšná AI analýza protokolu #{proto_id} modelem {model_name} ({tier_name} klíč, {len(parsed.get('annotations', []))} anotací, {len(parsed.get('deductions', []))} srážek)."
+                        )
 
-                            used_thinking = cfg.get("thinkingConfig", {}).get("thinkingLevel") or effective_thinking
-                            return build_resolved_result(
-                                proto_id, 
-                                parsed, 
-                                doc, 
-                                model_used=f"Google Gemini ({model_name})",
-                                preferred_model=preferred_model,
-                                fallback_note=fallback_note,
-                                key_tier_used=tier_name,
-                                thinking_level_used=used_thinking
-                            )
-                        elif resp.status_code in [503, 429]:
-                            err_msg = ""
-                            try:
-                                err_msg = resp.json().get("error", {}).get("message", "")
-                            except Exception:
-                                err_msg = resp.text[:200]
-                            last_error = f"HTTP {resp.status_code} ({tier_name} klíč, {model_name}: {err_msg or ('model je dočasně přetížen' if resp.status_code == 503 else 'vyčerpaný limit kvóty')})"
-                            if attempt == 0 and max_attempts > 1:
-                                await asyncio.sleep(1.0 + random.uniform(0.1, 0.4))
-                                continue
-                            break
-                        else:
-                            err_msg = ""
-                            try:
-                                err_msg = resp.json().get("error", {}).get("message", "")
-                            except Exception:
-                                err_msg = resp.text[:300]
-                            last_error = f"HTTP {resp.status_code} ({tier_name} klíč, {model_name}): {err_msg}"
-                            break
-                except Exception as e:
-                    err_msg = str(e).strip() or type(e).__name__
-                    is_timeout = isinstance(e, httpx.TimeoutException)
-                    if is_timeout:
-                        err_msg = f"vypršel časový limit (timeout po {int(analysis_timeout)} s)"
-                    last_error = f"chyba spojení ({tier_name} klíč, {model_name}: {err_msg})"
-                    print(f"Exception connecting to {model_name} ({tier_name}, attempt {attempt+1}):", err_msg)
-                    # NEVER retry on timeout! Only retry on transient socket errors
-                    if not is_timeout and attempt == 0 and max_attempts > 1:
-                        await asyncio.sleep(0.8 + random.uniform(0.1, 0.3))
-                        continue
-                    break
+                        used_thinking = cfg.get("thinkingConfig", {}).get("thinkingLevel") or effective_thinking
+                        return build_resolved_result(
+                            proto_id, 
+                            parsed, 
+                            doc, 
+                            model_used=f"Google Gemini ({model_name})",
+                            preferred_model=preferred_model,
+                            fallback_note=fallback_note,
+                            key_tier_used=tier_name,
+                            thinking_level_used=used_thinking
+                        )
+                    elif resp.status_code in [503, 429]:
+                        err_msg = ""
+                        try:
+                            err_msg = resp.json().get("error", {}).get("message", "")
+                        except Exception:
+                            err_msg = resp.text[:200]
+                        last_error = f"HTTP {resp.status_code} ({tier_name} klíč, {model_name}: {err_msg or ('model je dočasně přetížen' if resp.status_code == 503 else 'vyčerpaný limit kvóty')})"
+                        if attempt == 0 and max_attempts > 1:
+                            await asyncio.sleep(1.0 + random.uniform(0.1, 0.4))
+                            continue
+                        break
+                    else:
+                        err_msg = ""
+                        try:
+                            err_msg = resp.json().get("error", {}).get("message", "")
+                        except Exception:
+                            err_msg = resp.text[:300]
+                        last_error = f"HTTP {resp.status_code} ({tier_name} klíč, {model_name}): {err_msg}"
+                        break
+            except Exception as e:
+                err_msg = str(e).strip() or type(e).__name__
+                is_timeout = isinstance(e, httpx.TimeoutException)
+                if is_timeout:
+                    err_msg = f"vypršel časový limit (timeout po {int(analysis_timeout)} s)"
+                last_error = f"chyba spojení ({tier_name} klíč, {model_name}: {err_msg})"
+                print(f"Exception connecting to {model_name} ({tier_name}, attempt {attempt+1}):", err_msg)
+                # NEVER retry on timeout! Only retry on transient socket errors
+                if not is_timeout and attempt == 0 and max_attempts > 1:
+                    await asyncio.sleep(0.8 + random.uniform(0.1, 0.3))
+                    continue
+                break
 
     err_final = f"AI asistent nemohl protokol vyhodnotit. Zkoušené klíče a modely ({', '.join(models_to_try)}) selhaly: {last_error or 'Chyba připojení nebo vyčerpaná kvóta'}."
     log_event(
@@ -1383,10 +1444,8 @@ ODPOVĚZ VÝHRADNĚ VE FORMÁTU PŘÍSNÉHO JSON S TOUTO STRUKTUROU:
         desired_thinking = (thinking_level or get_gemini_thinking_level("chat")).strip().upper()
         preferred_model = (custom_model or get_ai_setting("gemini_model") or get_ai_setting("ai_model", "gemini-4-hydrogen")).strip()
         all_candidates = get_candidate_models(custom_model)
-        models_to_try = [preferred_model]
-        for m in all_candidates:
-            if m not in models_to_try and len(models_to_try) < 2:
-                models_to_try.append(m)
+        attempt_plan, paid_skip_note = build_tier_model_plan(key_tiers, preferred_model, all_candidates, max_models_per_tier=2)
+        models_to_try = list(dict.fromkeys(m for _, _, m in attempt_plan))
 
         chat_parts = []
         if pdf_b64:
@@ -1398,85 +1457,84 @@ ODPOVĚZ VÝHRADNĚ VE FORMÁTU PŘÍSNÉHO JSON S TOUTO STRUKTUROU:
             })
         chat_parts.append({"text": prompt})
 
-        for tier_name, api_key in key_tiers:
-            for model_name in models_to_try:
-                effective_thinking = "LOW" if model_name != preferred_model else desired_thinking
-                cfg = build_gemini_generation_config(model_name, effective_thinking, "application/json", max_output_tokens=8192)
-                payload = {
-                    "contents": [{"parts": chat_parts}],
-                    "generationConfig": cfg
-                }
-                gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-                chat_timeout = 90.0
-                max_attempts = 2 if model_name == preferred_model else 1
+        for tier_name, api_key, model_name in attempt_plan:
+            effective_thinking = "LOW" if model_name != preferred_model else desired_thinking
+            cfg = build_gemini_generation_config(model_name, effective_thinking, "application/json", max_output_tokens=8192)
+            payload = {
+                "contents": [{"parts": chat_parts}],
+                "generationConfig": cfg
+            }
+            gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+            chat_timeout = 90.0
+            max_attempts = 2 if model_name == preferred_model else 1
 
-                for attempt in range(max_attempts):
-                    try:
-                        async with httpx.AsyncClient(timeout=chat_timeout) as client:
-                            resp = await client.post(gemini_url, json=payload)
-                            if resp.status_code == 400 and "thinkingConfig" in cfg:
-                                fallback_cfg = dict(cfg)
-                                fallback_cfg.pop("thinkingConfig", None)
-                                fallback_cfg["temperature"] = 0.3
-                                resp = await client.post(gemini_url, json={
-                                    "contents": [{"parts": chat_parts}],
-                                    "generationConfig": fallback_cfg
-                                })
-                            if resp.status_code == 400 and pdf_b64:
-                                # Fallback to text-only payload if multimodal inline_data is rejected
-                                text_payload = {
-                                    "contents": [{"parts": [{"text": prompt}]}],
-                                    "generationConfig": cfg
-                                }
-                                resp = await client.post(gemini_url, json=text_payload)
-                            if resp.status_code == 200:
-                                data = resp.json()
-                                raw_text, extract_err = extract_gemini_response_text(data)
-                                if extract_err or not raw_text:
-                                    last_error = f"{model_name} ({tier_name}): {extract_err or 'Prázdný text'}"
-                                    continue
-                                raw_response = robust_json_loads(raw_text)
-                                successful_model = model_name
-                                key_tier_used = tier_name
-                                thinking_level_used = cfg.get("thinkingConfig", {}).get("thinkingLevel") or effective_thinking
+            for attempt in range(max_attempts):
+                try:
+                    async with httpx.AsyncClient(timeout=chat_timeout) as client:
+                        resp = await client.post(gemini_url, json=payload)
+                        if resp.status_code == 400 and "thinkingConfig" in cfg:
+                            fallback_cfg = dict(cfg)
+                            fallback_cfg.pop("thinkingConfig", None)
+                            fallback_cfg["temperature"] = 0.3
+                            resp = await client.post(gemini_url, json={
+                                "contents": [{"parts": chat_parts}],
+                                "generationConfig": fallback_cfg
+                            })
+                        if resp.status_code == 400 and pdf_b64:
+                            # Fallback to text-only payload if multimodal inline_data is rejected
+                            text_payload = {
+                                "contents": [{"parts": [{"text": prompt}]}],
+                                "generationConfig": cfg
+                            }
+                            resp = await client.post(gemini_url, json=text_payload)
+                        if resp.status_code == 200:
+                            data = resp.json()
+                            raw_text, extract_err = extract_gemini_response_text(data)
+                            if extract_err or not raw_text:
+                                last_error = f"{model_name} ({tier_name}): {extract_err or 'Prázdný text'}"
+                                continue
+                            raw_response = robust_json_loads(raw_text)
+                            successful_model = model_name
+                            key_tier_used = tier_name
+                            thinking_level_used = cfg.get("thinkingConfig", {}).get("thinkingLevel") or effective_thinking
 
-                                notes = []
-                                if tier_name == "paid" and len(key_tiers) > 1:
-                                    notes.append("Placený API klíč (Paid tier fallback)")
-                                if model_name != preferred_model:
-                                    notes.append(f"Záložní model '{model_name}' (místo '{preferred_model}')")
-                                fallback_note = "; ".join(notes) if notes else None
-                                break
-                            elif resp.status_code in [503, 429]:
-                                err_msg = ""
-                                try:
-                                    err_msg = resp.json().get("error", {}).get("message", "")
-                                except Exception:
-                                    err_msg = resp.text[:200]
-                                last_error = f"Model {model_name} ({tier_name} klíč) vrátil HTTP {resp.status_code} ({err_msg or ('model je dočasně přetížen' if resp.status_code == 503 else 'vyčerpaný limit kvóty')})"
-                                if attempt == 0 and max_attempts > 1:
-                                    await asyncio.sleep(1.0 + random.uniform(0.1, 0.4))
-                                    continue
-                                break
-                            else:
-                                err_msg = ""
-                                try:
-                                    err_msg = resp.json().get("error", {}).get("message", "")
-                                except Exception:
-                                    err_msg = resp.text[:300]
-                                last_error = f"Model {model_name} ({tier_name} klíč) vrátil HTTP {resp.status_code}: {err_msg}"
-                                break
-                    except Exception as e:
-                        err_msg = str(e).strip() or type(e).__name__
-                        is_timeout = isinstance(e, httpx.TimeoutException)
-                        if is_timeout:
-                            err_msg = f"vypršel časový limit (timeout po {int(chat_timeout)} s)"
-                        last_error = f"Model {model_name} ({tier_name} klíč) selhal na chybě spojení ({err_msg})"
-                        if not is_timeout and attempt == 0 and max_attempts > 1:
-                            await asyncio.sleep(0.8 + random.uniform(0.1, 0.3))
-                            continue
-                        break
-                if raw_response:
+                            notes = []
+                            if paid_skip_note:
+                                notes.append(paid_skip_note)
+                            if tier_name == "paid" and len(key_tiers) > 1 and not is_paid_only_gemini_model(preferred_model):
+                                notes.append("Placený API klíč (Paid tier fallback)")
+                            if model_name != preferred_model and not paid_skip_note:
+                                notes.append(f"Záložní model '{model_name}' (místo '{preferred_model}')")
+                            fallback_note = "; ".join(notes) if notes else None
+                            break
+                        elif resp.status_code in [503, 429]:
+                            err_msg = ""
+                            try:
+                                err_msg = resp.json().get("error", {}).get("message", "")
+                            except Exception:
+                                err_msg = resp.text[:200]
+                            last_error = f"Model {model_name} ({tier_name} klíč) vrátil HTTP {resp.status_code} ({err_msg or ('model je dočasně přetížen' if resp.status_code == 503 else 'vyčerpaný limit kvóty')})"
+                            if attempt == 0 and max_attempts > 1:
+                                await asyncio.sleep(1.0 + random.uniform(0.1, 0.4))
+                                continue
+                            break
+                        else:
+                            err_msg = ""
+                            try:
+                                err_msg = resp.json().get("error", {}).get("message", "")
+                            except Exception:
+                                err_msg = resp.text[:300]
+                            last_error = f"Model {model_name} ({tier_name} klíč) vrátil HTTP {resp.status_code}: {err_msg}"
+                            break
+                except Exception as e:
+                    err_msg = str(e).strip() or type(e).__name__
+                    is_timeout = isinstance(e, httpx.TimeoutException)
+                    if is_timeout:
+                        err_msg = f"vypršel časový limit (timeout po {int(chat_timeout)} s)"
+                    last_error = f"Model {model_name} ({tier_name} klíč) selhal na chybě spojení ({err_msg})"
+                    if not is_timeout and attempt == 0 and max_attempts > 1:
+                        await asyncio.sleep(0.8 + random.uniform(0.1, 0.3))
+                        continue
                     break
             if raw_response:
                 break

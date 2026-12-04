@@ -1251,6 +1251,7 @@ tr:hover td {
 
 .pdf-page-container {
   position: relative;
+  flex-shrink: 0;
   margin-bottom: 28px;
   box-shadow: 0 10px 35px rgba(0,0,0,0.4);
   background: #ffffff;

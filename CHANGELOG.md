@@ -4,6 +4,25 @@ Všechny významné změny v projektu **Praktika Evaluation Studio** jsou zaznam
 
 Formát vychází ze standardu [Keep a Changelog](https://keepachangelog.com/cs/1.0.0/) a projekt dodržuje [Sémantické verzování](https://semver.org/lang/cs/).
 
+## [2.24.6] - 2026-12-04
+
+### 🚀 Novinky a opravy ve verzi 2.24.6
+
+#### 📄 Oprava zpřeházeného pořadí stránek a rozpadlého formátování PDF u delších protokolů
+- **Odstranění souběhu (race condition) v `PDFStudio.loadPDF` a `renderAllPages`**:
+  - Při otevírání delších PDF protokolů (např. 13stránkových PDF s grafy) docházelo k tomu, že studio zůstalo skryté až do úplného vyrenderování všech stránek; opakované kliknutí na *Opravit* (nebo zoom během načítání) spustilo druhý souběžný průchod `renderAllPages`, který vymazal již vykreslené úvodní stránky, zatímco původní smyčka dál připisovala pozdější stránky (4, 5, 6…) před stránky 1–3 a duplikovala `<canvas>` vrstvy.
+  - Přidány sekvenční tokeny (`_loadToken`, `_renderToken`) a rušení rozpracovaných PDF.js úloh (`_currentLoadingTask`, `_activeRenderTask`) na každém `await`.
+  - Obaly stránek (`1..N`) jsou nově vytvářeny v pevném vzestupném pořadí a nahrazování canvasu vždy odstraňuje případné duplicitní vrstvy.
+- **Okamžité zobrazení studia a oprava Flexbox rozložení**:
+  - `App.openStudio()` nově přepíná do pohledu studia ihned před načtením PDF (s indikátorem načítání a ochranou `_openStudioSeq`), takže uživatel vidí okamžitou odezvu a PDF.js `textLayer` počítá geometrii na viditelném kontejneru.
+  - Do `.pdf-page-container` v `app.css` přidáno `flex-shrink: 0;`, aby Flexbox u vícestránkových dokumentů stránky vertikálně nedeformoval.
+
+#### ✨ Podpora nových placených modelů Gemini 4 Neon a Gemini 4 Carbon
+- **Nové modely pro Paid API klíče (`gemini-4-neon`, `gemini-4-carbon`)**:
+  - Přidána podpora pro **`gemini-4-neon`** (`LOW`, `MEDIUM`, `HIGH`, `XHIGH`) a **`gemini-4-carbon`** (`LOW`, `MEDIUM`, `HIGH`, s automatickým ořezáním `XHIGH` ➔ `HIGH` a `MINIMAL` ➔ `LOW`) v `build_gemini_generation_config`.
+  - Zavedena logika `is_paid_only_gemini_model` a `build_tier_model_plan`: placené modely (`gemini-4-neon`, `gemini-4-carbon`) jsou spouštěny výhradně přes **Paid** API klíč (v režimu `free_then_paid` mají automaticky přednost přes placený klíč, a na Free klíči jsou bezpečně přeskočeny s jasnou informací pro uživatele).
+  - Modely přidány do výběru v **Nastavení ➔ AI Asistent** i do testovacího endpointu `/api/system/test-gemini`.
+
 ## [2.24.5] - 2026-11-18
 
 ### 🚀 Opravy a vylepšení ve verzi 2.24.5

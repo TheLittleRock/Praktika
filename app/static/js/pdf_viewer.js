@@ -16,6 +16,10 @@ const PDFStudio = {
   tooltipEl: null,
   isRendering: false,
   pendingRender: false,
+  _loadToken: 0,
+  _renderToken: 0,
+  _currentLoadingTask: null,
+  _activeRenderTask: null,
   activeSelectedAnnot: null,
   activeEditingCommentAnnot: null,
   _isCreatingNewAnnotation: null,
@@ -986,6 +990,18 @@ const PDFStudio = {
   },
 
   async loadPDF(url, protoId, existingAnnotations = [], aiProposals = null) {
+    // Cancel any in-flight load or render to prevent out-of-order / duplicated pages
+    const myLoadToken = ++this._loadToken;
+    this._renderToken++;
+    if (this._activeRenderTask) {
+      try { this._activeRenderTask.cancel(); } catch (e) {}
+      this._activeRenderTask = null;
+    }
+    if (this._currentLoadingTask) {
+      try { this._currentLoadingTask.destroy(); } catch (e) {}
+      this._currentLoadingTask = null;
+    }
+
     this.protocolId = protoId;
     this.annotations = existingAnnotations ? [...existingAnnotations] : [];
     this.historyStack = [];
@@ -1002,7 +1018,7 @@ const PDFStudio = {
 
     // Clean container completely to prevent old pages/ghost renders from previous documents
     if (this.container) {
-      this.container.innerHTML = '';
+      this.container.innerHTML = '<div class="pdf-loading-indicator" style="color:#e5e7eb; padding:40px 20px; font-size:0.95rem;">Načítání PDF dokumentu...</div>';
       this.container.scrollTop = 0;
       this.container.scrollLeft = 0;
     }
@@ -1013,14 +1029,26 @@ const PDFStudio = {
         cMapUrl: '/static/vendor/cmaps/',
         cMapPacked: true
       });
-      this.pdfDoc = await loadingTask.promise;
+      this._currentLoadingTask = loadingTask;
+      const loadedDoc = await loadingTask.promise;
+      if (myLoadToken !== this._loadToken) {
+        try { loadedDoc.destroy(); } catch (e) {}
+        return;
+      }
+      this._currentLoadingTask = null;
+      this.pdfDoc = loadedDoc;
       this.totalPages = this.pdfDoc.numPages;
       this.updateZoomBadge();
+      if (this.container) {
+        this.container.innerHTML = '';
+      }
       await this.renderAllPages(false);
+      if (myLoadToken !== this._loadToken) return;
       if (this.isThumbnailsOpen) {
         this.renderThumbnails();
       }
     } catch(err) {
+      if (myLoadToken !== this._loadToken) return; // Superseded by newer load
       console.error("PDF load error:", err);
       if (window.AppModal) {
         window.AppModal.alert({ title: "Chyba načítání PDF", message: "Nepodařilo se načíst PDF soubor: " + err.message });
@@ -1220,23 +1248,27 @@ const PDFStudio = {
 
   // Smooth HiDPI in-place render without deleting page DOM wrappers on zoom
   async renderAllPages(preservePosition = true, overrideLoc = null) {
-    if (!this.pdfDoc) return;
+    if (!this.pdfDoc || !this.container) return;
+    const myRenderToken = ++this._renderToken;
+    const activeDoc = this.pdfDoc;
+    if (this._activeRenderTask) {
+      try { this._activeRenderTask.cancel(); } catch (e) {}
+      this._activeRenderTask = null;
+    }
+
     const savedLoc = overrideLoc || (preservePosition ? this.getCurrentVisibleLocation() : null);
 
     // Device Pixel Ratio with supersampling: at least 2.0x for Retina-crisp vector font anti-aliasing
     const baseDpr = window.devicePixelRatio || 1;
     const dpr = Math.min(Math.max(baseDpr * 1.5, 2.0), 3.0);
 
+    // Remove any loading indicator if present
+    const loadingEl = this.container.querySelector('.pdf-loading-indicator');
+    if (loadingEl) loadingEl.remove();
+
+    // Ensure all page wrappers exist in strict ascending page order (1..totalPages)
     for (let pageNum = 1; pageNum <= this.totalPages; pageNum++) {
-      const page = await this.pdfDoc.getPage(pageNum);
-      const viewport = page.getViewport({ scale: this.scale });
-
-      const displayWidth = Math.round(viewport.width);
-      const displayHeight = Math.round(viewport.height);
-
       let pageWrap = this.container.querySelector(`.pdf-page-container[data-page-number="${pageNum}"]`);
-      let canvas, textLayerDiv, svgOverlay;
-
       if (!pageWrap) {
         pageWrap = document.createElement('div');
         pageWrap.className = 'pdf-page-container';
@@ -1247,12 +1279,12 @@ const PDFStudio = {
         pageWrap.style.background = '#ffffff';
 
         // 1. Canvas
-        canvas = document.createElement('canvas');
+        const canvas = document.createElement('canvas');
         canvas.className = 'pdf-canvas';
         pageWrap.appendChild(canvas);
 
         // 2. TextLayer for native selection
-        textLayerDiv = document.createElement('div');
+        const textLayerDiv = document.createElement('div');
         textLayerDiv.className = 'textLayer';
         pageWrap.appendChild(textLayerDiv);
 
@@ -1262,18 +1294,31 @@ const PDFStudio = {
         pageWrap.appendChild(linksLayerDiv);
 
         // 4. SVG Overlay for interactive annotations & Acrobat pins
-        svgOverlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        const svgOverlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svgOverlay.setAttribute('class', 'annotation-layer annotation-overlay');
         svgOverlay.dataset.page = pageNum;
         pageWrap.appendChild(svgOverlay);
 
         this.setupOverlayEvents(svgOverlay, pageWrap, pageNum);
         this.container.appendChild(pageWrap);
-      } else {
-        canvas = pageWrap.querySelector('.pdf-canvas');
-        textLayerDiv = pageWrap.querySelector('.textLayer');
-        svgOverlay = pageWrap.querySelector('.annotation-layer');
       }
+    }
+
+    for (let pageNum = 1; pageNum <= this.totalPages; pageNum++) {
+      if (myRenderToken !== this._renderToken || this.pdfDoc !== activeDoc) return;
+
+      const page = await activeDoc.getPage(pageNum);
+      if (myRenderToken !== this._renderToken || this.pdfDoc !== activeDoc) return;
+
+      const viewport = page.getViewport({ scale: this.scale });
+
+      const displayWidth = Math.round(viewport.width);
+      const displayHeight = Math.round(viewport.height);
+
+      const pageWrap = this.container.querySelector(`.pdf-page-container[data-page-number="${pageNum}"]`);
+      if (!pageWrap) continue;
+      const textLayerDiv = pageWrap.querySelector('.textLayer');
+      const svgOverlay = pageWrap.querySelector('.annotation-layer');
 
       // Render to offscreen canvas first to prevent white flash during re-render
       const nextCanvas = document.createElement('canvas');
@@ -1295,11 +1340,29 @@ const PDFStudio = {
         viewport: viewport,
         transform: [scaleX, 0, 0, scaleY, 0, 0]
       };
-      await page.render(renderCtx).promise;
+      const renderTask = page.render(renderCtx);
+      this._activeRenderTask = renderTask;
+      try {
+        await renderTask.promise;
+      } catch (renderErr) {
+        if (renderErr && renderErr.name === 'RenderingCancelledException') {
+          return;
+        }
+        throw renderErr;
+      } finally {
+        if (this._activeRenderTask === renderTask) {
+          this._activeRenderTask = null;
+        }
+      }
+      if (myRenderToken !== this._renderToken || this.pdfDoc !== activeDoc) return;
 
-      // Swap canvas and reset transform synchronously without blank frames
-      if (canvas && canvas.parentNode) {
-        canvas.replaceWith(nextCanvas);
+      // Swap canvas cleanly without ever leaving duplicate canvases in pageWrap
+      const existingCanvases = pageWrap.querySelectorAll('.pdf-canvas');
+      if (existingCanvases.length > 0) {
+        existingCanvases[0].replaceWith(nextCanvas);
+        for (let k = 1; k < existingCanvases.length; k++) {
+          existingCanvases[k].remove();
+        }
       } else {
         pageWrap.prepend(nextCanvas);
       }
@@ -1314,6 +1377,7 @@ const PDFStudio = {
       textLayerDiv.style.setProperty('--scale-factor', viewport.scale);
       textLayerDiv.innerHTML = '';
       const textContent = await page.getTextContent();
+      if (myRenderToken !== this._renderToken || this.pdfDoc !== activeDoc) return;
 
       // Render native PDF.js TextLayer with true, precise text geometry
       const textTask = window.pdfjsLib.renderTextLayer({
@@ -1326,13 +1390,14 @@ const PDFStudio = {
       if (textTask && textTask.promise) {
         await textTask.promise;
       }
+      if (myRenderToken !== this._renderToken || this.pdfDoc !== activeDoc) return;
 
       // Render clickable links from PDF
       await this.renderPageLinks(page, pageWrap, viewport);
+      if (myRenderToken !== this._renderToken || this.pdfDoc !== activeDoc) return;
 
       // Update SVG Overlay
       svgOverlay.setAttribute('width', displayWidth);
-      svgOverlay.setAttribute('height', displayHeight);
       svgOverlay.setAttribute('height', Math.floor(viewport.height));
       if (this.activeTool === 'pan' || this.activeTool === 'highlight' || this.activeTool === 'strikeout') {
         svgOverlay.style.pointerEvents = 'none';
@@ -1343,6 +1408,8 @@ const PDFStudio = {
       // Redraw all annotations on this page
       this.redrawPageAnnotations(pageNum);
     }
+
+    if (myRenderToken !== this._renderToken || this.pdfDoc !== activeDoc) return;
 
     if (savedLoc) {
       this.restoreLocation(savedLoc);

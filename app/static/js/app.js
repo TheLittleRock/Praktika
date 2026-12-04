@@ -1672,11 +1672,14 @@ const App = {
 
   // Open Correction Studio
   async openStudio(protoId) {
+    const seq = (this._openStudioSeq = (this._openStudioSeq || 0) + 1);
     try {
       this.setAIResult(null);
       const resp = await fetch(`/api/protocols/${protoId}`);
+      if (seq !== this._openStudioSeq) return;
       if (!resp.ok) throw new Error("Nelze načíst detail protokolu");
       this.currentProtocol = await resp.json();
+      if (seq !== this._openStudioSeq) return;
       this.currentProtocolIndex = (this.loadedProtocols || []).findIndex(p => p.id === protoId);
 
       const sTitle = document.getElementById('studio-student-title');
@@ -1690,11 +1693,18 @@ const App = {
       if (sMeta) sMeta.textContent = metaText;
       if (sFloatMeta) sFloatMeta.textContent = metaText;
 
+      // Show studio immediately so the user sees loading progress instead of double-clicking,
+      // and so PDF.js textLayer/layout calculates against a visible container (not display:none)
+      this.showView('studio');
+      this.ensureOppositePanels('open');
+      this.switchAITab('proposals');
+
       // Init Grading Engine
       await GradingEngine.init(document.getElementById('studio-grading-container'), () => {
         this.scheduleAutosave();
         this.updateGradingDockScore();
       });
+      if (seq !== this._openStudioSeq) return;
       GradingEngine.loadData(this.currentProtocol.evaluation);
 
       // Init PDF Studio
@@ -1709,6 +1719,7 @@ const App = {
         this.currentProtocol.annotations,
         this.currentProtocol.ai_proposals
       );
+      if (seq !== this._openStudioSeq) return;
 
       if (this.currentProtocol.ai_proposals) {
         this.setAIResult(this.currentProtocol.ai_proposals);
@@ -1741,11 +1752,9 @@ const App = {
         }
       }
 
-      this.showView('studio');
-      this.ensureOppositePanels('open');
-      this.switchAITab('proposals');
       this.loadAIChatHistory(protoId);
     } catch(e) {
+      if (seq !== this._openStudioSeq) return;
       await AppModal.alert({ title: "Chyba", message: "Chyba při otevírání protokolu: " + e.message });
     }
   },
@@ -4916,7 +4925,7 @@ const App = {
 
         if (modelSelect) {
           const m = data.model_name || 'gemini-4-hydrogen';
-          const validModels = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+          const validModels = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
           if (validModels.includes(m)) {
             modelSelect.value = m;
             if (customInput) customInput.style.display = 'none';

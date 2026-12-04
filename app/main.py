@@ -60,6 +60,8 @@ from app.ai_service import (
     analyze_protocol, get_gemini_api_key, save_gemini_api_key, get_ai_setting, save_ai_setting,
     get_gemini_paid_key, save_gemini_paid_key, get_gemini_key_mode, save_gemini_key_mode,
     get_gemini_thinking_level, save_gemini_thinking_level,
+    get_key_tiers_to_try, get_candidate_models, build_tier_model_plan,
+    build_gemini_generation_config, extract_gemini_response_text, is_paid_only_gemini_model,
     run_background_ai_analysis, generate_task_rubric, merge_ai_results,
     chat_with_ai, get_protocol_chat_history, clear_protocol_chat_history,
     get_ai_provider, get_openai_settings, call_openai_compatible
@@ -3014,30 +3016,54 @@ async def test_ai_connection(user: dict = Depends(get_current_user)):
             }
             
     else: # gemini
-        api_key = (user.get("custom_gemini_api_key") or get_gemini_api_key()).strip()
-        if not api_key:
-            raise HTTPException(status_code=400, detail="Není nastaven platný Gemini API klíč.")
-            
+        key_tiers = get_key_tiers_to_try(user)
+        if not key_tiers:
+            raise HTTPException(status_code=400, detail="Není nastaven platný Gemini API klíč (ani bezplatný, ani placený).")
+
         model_name = get_ai_setting("gemini_model") or get_ai_setting("ai_model", "gemini-4-hydrogen")
+        if is_paid_only_gemini_model(model_name):
+            paid_tiers = [(t, k) for t, k in key_tiers if t in ("paid", "custom")]
+            if not paid_tiers:
+                return {
+                    "success": False,
+                    "status_code": 400,
+                    "latency_ms": int((time.time() - t0) * 1000),
+                    "provider": "gemini",
+                    "model": model_name,
+                    "error": "Model vyžaduje placený (Paid) Gemini API klíč.",
+                    "message": f"Model {model_name} je dostupný pouze na placeném (Paid) Gemini API klíči. Zadejte prosím Paid klíč v Nastavení AI."
+                }
+            tier_name, api_key = paid_tiers[0]
+        else:
+            tier_name, api_key = key_tiers[0]
+
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        cfg = build_gemini_generation_config(model_name, "LOW", "text/plain", max_output_tokens=256)
         try:
-            async with httpx.AsyncClient(timeout=25.0) as client:
+            async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(url, json={
                     "contents": [{"parts": [{"text": "Odpověz jedním slovem: OK"}]}],
-                    "generationConfig": {"temperature": 0.0, "maxOutputTokens": 10}
+                    "generationConfig": cfg
                 })
+                if resp.status_code == 400 and "thinkingConfig" in cfg:
+                    resp = await client.post(url, json={
+                        "contents": [{"parts": [{"text": "Odpověz jedním slovem: OK"}]}],
+                        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 32}
+                    })
                 latency_ms = int((time.time() - t0) * 1000)
                 if resp.status_code == 200:
                     data = resp.json()
-                    reply = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "").strip()
+                    reply, _ = extract_gemini_response_text(data)
+                    reply = (reply or "").strip()
                     return {
                         "success": True,
                         "status_code": 200,
                         "provider": "gemini",
                         "model": model_name,
+                        "key_tier": tier_name,
                         "latency_ms": latency_ms,
                         "reply": reply,
-                        "message": f"Spojení s Google Gemini ({model_name}) je plně funkční (odezva {latency_ms} ms)."
+                        "message": f"Spojení s Google Gemini ({model_name}, {tier_name} klíč) je plně funkční (odezva {latency_ms} ms)."
                     }
                 else:
                     err_msg = ""
