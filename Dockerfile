@@ -2,10 +2,11 @@ FROM python:3.10-slim
 
 WORKDIR /app
 
-# Install system dependencies (curl and TrueType fonts for Czech/Slovak diacritics)
+# Install system dependencies (curl, libatomic1 for Playwright's bundled Node driver, and TrueType fonts for Czech/Slovak diacritics)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     fonts-dejavu-core \
+    libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
