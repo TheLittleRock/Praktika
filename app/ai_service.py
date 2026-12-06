@@ -16,6 +16,7 @@ ZÁVAZNÁ METODIKA PRO HODNOCENÍ FYZIKÁLNÍCH PROTOKOLŮ (vychází z oficiál
 
 1. OBECNÉ ZÁSADY A STRUKTURA HODNOCENÍ:
 - Objektivní, detailní, ale spravedlivé posouzení.
+- STYL OSLOVENÍ (TYKÁNÍ): Ve všech anotacích, komentářích pro studenta, důvodech srážek i celkovém souhrnu studentovi VŽDY TYKEJ (2. osoba jednotného čísla: "doplň", "oprav", "zaokrouhli", "rozeber", "používej"), NIKDY mu nevykej ("doplňte", "opravte", "zaokrouhlete", "používejte")!
 - Typické známky z protokolů bývají B a C (celkem 7.5 až 8.75 b ze 10 b). Cílem je poskytnout studentovi maximálně bohatou zpětnou vazbu k textu (mnoho konkrétních anotací), ale nezničit známku nesmyslným sčítáním drobných srážek!
 - Pokud se stejná drobná formální chyba opakuje (např. chybějící mezera před jednotkou nebo chybně uvedené platné cifry na více místech): v textu označ KAŽDÝ výskyt (30 až 50+ anotací), ale v bodování vytvoř JEDNU SOUHRNNOU srážku za danou kategorii (např. -0.125 b nebo -0.25 b celkem), aby student neztratil body za jednu opakující se drobnost.
 - Bodové hodnocení (celkem max 10.0 b, srážky VÝHRADNĚ v násobcích 0.125 b: 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 1.0):
@@ -63,6 +64,7 @@ ZÁVAZNÁ METODIKA PRO HODNOCENÍ FYZIKÁLNÍCH PROTOKOLŮ (vychází z oficiál
   * Osy musí obsahovat symbol veličiny a jednotku v hranatých závorkách: např. T [s], v [m·s⁻¹].
   * Body nesmí být spojeny lomenou čarou ("spojnice bodů"), ale pouze fyzikálně zdůvodněným fitem.
   * U rovnice fitu musí být uvedeny CHYBY VŠECH PARAMETRŮ FITU (ne surový vzorec z Excelu).
+  * PŘÍSNÝ ZÁKAZ vyžadovat nebo hodnotit koeficient determinace (R² / R^2 / R2) u fitů a grafů! V našem praktiku se R² nepoužívá ani nevyžaduje – chybějící R² NENÍ chyba, nikdy za něj nestrhávej body, nezmiňuj ho v anotacích ani v souhrnu!
   * Grafy mohou být v příloze.
   * KAŽDÝ graf a tabulka MUSÍ být citována a diskutována v souvislém textu (např. "jak je vidět na Obr. 1", "hodnoty v Tab. 2"). Tabulky i grafy musí mít popisky schopné vysvětlit obsah samostatně.
 
@@ -550,6 +552,7 @@ Vygeneruj text v češtině s touto pevnou strukturou:
    - Pravidla zaokrouhlování (nejistoty na 1-2 platné číslice, shoda řádu výsledku).
    - Co nesmí chybět v diskuzi (srovnání s tabulkovou hodnotou, konkrétní systematické vlivy měřicí aparatury).
    - Typické chyby studentů u této konkrétní úlohy.
+   - Poznámka: Koeficient determinace (R²) se v praktiku nevyžaduje – nikdy ho do hodnoticího manuálu neuváděj jako požadavek.
 
 Napiš to stručně, jasně, v bodech a odrážkách, bez zbytečné omáčky.
 """
@@ -757,7 +760,7 @@ DŮLEŽITÉ POKYNY K HODNOCENÍ A VYHLEDÁVÁNÍ CHYB:
    - Chybové úsečky v grafech se nazývají "errorbary" a jsou povinné u všech experimentálních bodů.
    - Všechny tabulky a grafy MUSÍ být citovány a diskutovány v souvislém textu (např. "jak je vidět na Obr. 1", "hodnoty v Tab. 2"). Tabulky i grafy musí mít popisky.
    - Osy grafů musí obsahovat symbol veličiny a jednotku v hranatých závorkách (např. T [s]).
-   - U rovnice fitu musí být uvedeny chyby parametrů fitu a koeficient determinace (R²).
+   - U rovnice fitu musí být uvedeny chyby parametrů fitu. PŘÍSNÝ ZÁKAZ vyžadovat, hodnotit nebo zmiňovat koeficient determinace (R² / R^2 / R2) u fitů a grafů – v našem praktiku se R² nepoužívá, jeho absence NENÍ chyba, nikdy za něj nestrhávej body ani k němu nevytvářej anotace!
 4. SOUHRNNÉ ANOTACE PRO HLAVNÍ SEKCE – VÝHRADNĚ KRITICKÝ ROZBOR NEDOSTATKŮ (PŘÍSNÝ ZÁKAZ POCHVAL!):
    - Na nadpis hlavní sekce protokolu umísti souhrnnou anotaci (search_text nastaven na název daného nadpisu) VÝHRADNĚ tehdy, pokud sekce obsahuje výhrady a nedostatky.
    - PŘÍSNÝ ZÁKAZ CHVÁLIT A KONSTATOVAT, CO JE V POŘÁDKU! Žádné úvody typu 'Teorie je zpracována dobře', 'Cíle jsou splněny', 'Diskuze je hezky napsaná'.
@@ -870,19 +873,19 @@ ODPOVĚZ VÝHRADNĚ VE FORMÁTU PŘÍSNÉHO JSON S TOUTO STRUKTUROU:
       "page": 1,
       "type": "highlight",
       "search_text": "9.812345",
-      "comment": "Chyba zaokrouhlování: zaokrouhlete výsledek na 1 až 2 platné číslice odpovídající nejistotě."
+      "comment": "Chyba zaokrouhlování: zaokrouhli výsledek na 1 až 2 platné číslice odpovídající nejistotě."
     }},
     {{
       "page": 2,
       "type": "highlight",
       "search_text": "chybou měření byl lidský faktor",
-      "comment": "Lidský faktor není fyzikální vysvětlení – rozeberte konkrétní vlivy (tření, reakční doba aparatury)."
+      "comment": "Lidský faktor není fyzikální vysvětlení – rozeber konkrétní vlivy (tření, reakční doba aparatury)."
     }},
     {{
       "page": 2,
       "type": "highlight",
       "search_text": "změřil jsem závislost",
-      "comment": "Neakademický styl: používejte neosobní trpný rod (např. 'byla změřena závislost')."
+      "comment": "Neakademický styl: používej neosobní trpný rod (např. 'byla změřena závislost')."
     }},
     {{
       "page": 3,
@@ -899,7 +902,9 @@ ZÁVAZNÁ PRAVIDLA:
 2. Pro každou anotaci musí 'search_text' obsahovat PŘESNÝ fragment textu (2 až 6 po sobě jdoucích slov) přímo z odevzdaného protokolu na dané straně 'page'.
 3. Všechny anotace MUSÍ mít type: "highlight".
 4. Vytvoř anotace v textu POUZE pro skutečné chyby a nedostatky. Každá anotace musí studentovi věcně sdělovat, co má špatně a jak to opravit. Žádná prázdná konstatování ani komentáře k věcem, které jsou v pořádku.
-5. FORMÁT JSON A LATEX: Veškerá zpětná lomítka v matematických výrazech, jednotkách a LaTeXových příkazech v JSON řetězcích musí být VŽDY striktně zdvojena (např. \\\\frac, \\\\sqrt, \\\\text, \\\\right, \\\\times, \\\\sigma, \\\\rho, \\\\theta), nikdy ne samotná jednoduchá lomítka jako '\\frac' nebo '\\text'!
+5. STYL OSLOVENÍ (TYKÁNÍ): Ve všech komentářích ('comment'), důvodech srážek ('reason') i souhrnu ('summary') studentovi VŽDY TYKEJ (2. osoba j. č.: "doplň", "oprav", "zaokrouhli", "rozeber", "používej"), NIKDY nevykej!
+6. ZÁKAZ R²: Nikdy nepožaduj ani nezmiňuj koeficient determinace (R² / R^2 / R2) u fitů a grafů a nepovažuj jeho absenci za chybu.
+7. FORMÁT JSON A LATEX: Veškerá zpětná lomítka v matematických výrazech, jednotkách a LaTeXových příkazech v JSON řetězcích musí být VŽDY striktně zdvojena (např. \\\\frac, \\\\sqrt, \\\\text, \\\\right, \\\\times, \\\\sigma, \\\\rho, \\\\theta), nikdy ne samotná jednoduchá lomítka jako '\\frac' nebo '\\text'!
 """
 
     if provider == "openai_compatible":
@@ -1392,9 +1397,11 @@ POKYNY PRO ODPOVĚĎ:
    - 'page': 1-indexované číslo strany v protokolu.
    - 'type': vždy "highlight".
    - 'search_text': PŘESNÝ krátký úsek textu (2 až 6 slov) z dané strany protokolu, který má být zvýrazněn.
-   - 'comment': věcná, konstruktivní a přesná poznámka pro studenta k nalezené chybě. PŘÍSNÝ ZÁKAZ pochval a prázdných konstatování typu 'v pořádku', 'dobře zpracováno'. Anotace slouží výhradně jako výtky k nápravě.
+   - 'comment': věcná, konstruktivní a přesná poznámka pro studenta k nalezené chybě. PŘÍSNÝ ZÁKAZ pochval a prázdných konstatování typu 'v pořádku', 'dobře zpracováno'. Anotace slouží výhradně jako výtky k nápravě. Studentovi VŽDY TYKEJ (2. osoba j. č.: "doplň", "oprav", "zaokrouhli", "používej"), NIKDY nevykej!
+   - ZÁKAZ R²: Koeficient determinace (R² / R^2 / R2) u fitů a grafů se v praktiku nepoužívá ani nevyžaduje – nikdy ho nepožaduj, neoznačuj jeho absenci za chybu a nevytvářej k němu anotace!
    - ZÁKAZ indexových/mezerových halucinací ve vzorcích: surový text z PDF maže formátování indexů (např. m2c2 místo m₂c₂). NIKDY nekritizuj dolní indexy ani chybějící mezery u exponentů. Soustřeď se na fyzikální platnost, jednotky, chybná tvrzení a nesrozumitelné formulace.
-3. FORMÁTOVÁNÍ ODPOVĚDI:
+3. FORMÁTOVÁNÍ ODPOVĚDI A STYL OSLOVENÍ:
+   - V 'reply' i ve všech anotacích VŽDY TYKEJ (neformální akademické tykání – "ty"), NIKDY nevykej!
    - V 'reply' používej strukturovaný Markdown (odrážky, tučné písmo).
    - Pro matematické výrazy, symboly a rovnice VŽDY používej standardní LaTeX KaTeX syntax ($...$ pro inline matematiku a $$...$$ pro centrované blokové rovnice).
    - DŮLEŽITÉ – FORMÁT JSON A LATEX: Veškerá zpětná lomítka v matematických výrazech, jednotkách a LaTeXových příkazech v JSON řetězcích musí být VŽDY striktně zdvojena (např. \\\\frac, \\\\sqrt, \\\\text, \\\\right, \\\\times, \\\\sigma, \\\\rho, \\\\theta), nikdy ne samotná jednoduchá lomítka jako '\\frac' nebo '\\text'!

@@ -95,5 +95,18 @@ class TestV2246Improvements(unittest.TestCase):
         css = (root / "app" / "static" / "css" / "app.css").read_text(encoding="utf-8")
         self.assertIn("flex-shrink: 0;", css)
 
+    def test_ai_prompts_forbid_r2_and_enforce_tykani(self):
+        root = Path(__file__).resolve().parent.parent
+        ai_src = (root / "app" / "ai_service.py").read_text(encoding="utf-8")
+        # Must NOT require R²
+        self.assertNotIn("a koeficient determinace (R²)", ai_src)
+        # Must explicitly forbid counting missing R² as a mistake
+        self.assertIn("ZÁKAZ R²", ai_src)
+        # Must enforce tykání and not have vykání in few-shot examples
+        self.assertIn("VŽDY TYKEJ", ai_src)
+        self.assertNotIn("zaokrouhlete výsledek", ai_src)
+        self.assertNotIn("rozeberte konkrétní vlivy", ai_src)
+        self.assertNotIn("používejte neosobní trpný rod", ai_src)
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,16 @@ Všechny významné změny v projektu **Praktika Evaluation Studio** jsou zaznam
 
 Formát vychází ze standardu [Keep a Changelog](https://keepachangelog.com/cs/1.0.0/) a projekt dodržuje [Sémantické verzování](https://semver.org/lang/cs/).
 
+## [2.24.7] - 2026-12-06
+
+### 🔧 Úpravy chování AI asistenta ve verzi 2.24.7
+
+- **Zákaz vyžadování a hodnocení koeficientu determinace ($R^2$)**:
+  - Z promptů analýzy protokolu, AI chatu, generování rubrik i metodiky `DEFAULT_PHYSICS_GUIDELINES` odstraněn požadavek na uvádění koeficientu determinace ($R^2$) u fitů a grafů.
+  - Přidán explicitní zákaz považovat absenci $R^2$ za chybu, zmiňovat jej v anotacích/souhrnu či za něj strhávat body.
+- **Tykání („ty“) místo vykání („vy“)**:
+  - Veškeré instrukce i vzorové anotace v `app/ai_service.py` upraveny tak, aby AI asistent studentům i vyučujícím vždy důsledně tykal (např. *„doplň“*, *„zaokrouhli“*, *„rozeber“*, *„používej“*) místo vykání.
+
 ## [2.24.6] - 2026-12-04
 
 ### 🚀 Novinky a opravy ve verzi 2.24.6
