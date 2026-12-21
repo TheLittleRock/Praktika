@@ -274,6 +274,7 @@ class AIChatRequest(BaseModel):
     message: str
     language: Optional[str] = None
     thinking_level: Optional[str] = None
+    model: Optional[str] = None
 
 class AIChatResponse(BaseModel):
     reply: str

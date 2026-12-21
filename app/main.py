@@ -64,7 +64,8 @@ from app.ai_service import (
     build_gemini_generation_config, extract_gemini_response_text, is_paid_only_gemini_model,
     run_background_ai_analysis, generate_task_rubric, merge_ai_results,
     chat_with_ai, get_protocol_chat_history, clear_protocol_chat_history,
-    get_ai_provider, get_openai_settings, call_openai_compatible
+    get_ai_provider, get_openai_settings, call_openai_compatible,
+    set_ai_progress, get_ai_progress
 )
 from app.version import VERSION
 
@@ -2006,7 +2007,8 @@ async def ai_analyze_protocol_endpoint(
     user: dict = Depends(get_current_user)
 ):
     try:
-        custom_key = user.get("custom_gemini_api_key")
+        # Let get_key_tiers_to_try(user) resolve user/global free+paid keys according to gemini_key_mode
+        custom_key = None
 
         # Verify protocol exists
         conn = get_db()
@@ -2020,6 +2022,7 @@ async def ai_analyze_protocol_endpoint(
             cur.execute("UPDATE protocols SET ai_status = 'analyzing' WHERE id = ?", (proto_id,))
             conn.commit()
             conn.close()
+            set_ai_progress(proto_id, "preparing", "Spouštím AI analýzu na pozadí...", reset_timer=True)
 
             # Run in background to prevent Cloudflare 524 timeouts
             asyncio.create_task(run_background_ai_analysis(
@@ -2105,10 +2108,13 @@ def get_ai_status_endpoint(proto_id: int, user: dict = Depends(get_current_user)
         except Exception:
             pass
 
+    progress = get_ai_progress(proto_id) if status == "analyzing" else None
+
     return {
         "status": status,
         "proposals": proposals,
-        "error": error
+        "error": error,
+        "progress": progress
     }
 
 def calculate_grade_mark(points: float, manual_override: Optional[str] = None) -> str:
@@ -2364,15 +2370,18 @@ async def ai_chat_endpoint(
     user: dict = Depends(get_current_user)
 ):
     try:
-        custom_key = user.get("custom_gemini_api_key")
-        custom_model = user.get("custom_gemini_model")
+        # Let get_key_tiers_to_try(user) resolve user/global free+paid keys according to gemini_key_mode
+        custom_key = None
+        custom_model = (req.model or "").strip() or user.get("custom_gemini_model")
+        model_info = f" [model={custom_model}]" if custom_model else ""
+        think_info = f" [thinking={req.thinking_level}]" if req.thinking_level else ""
         log_event(
             level="INFO",
             category="ai",
             user_id=user["id"],
             user_name=user["username"],
             action="ai_chat_query",
-            details=f"Dotaz v chatu pro protokol #{proto_id}: {req.message[:120]}"
+            details=f"Dotaz v chatu pro protokol #{proto_id}{model_info}{think_info}: {req.message[:120]}"
         )
         resp = await chat_with_ai(
             proto_id,

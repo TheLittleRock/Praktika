@@ -4,6 +4,23 @@ Všechny významné změny v projektu **Praktika Evaluation Studio** jsou zaznam
 
 Formát vychází ze standardu [Keep a Changelog](https://keepachangelog.com/cs/1.0.0/) a projekt dodržuje [Sémantické verzování](https://semver.org/lang/cs/).
 
+## [2.24.8] - 2026-12-21
+
+### 🚀 Novinky a opravy AI asistenta ve verzi 2.24.8
+
+- **Podpora modelu `gemini-helium` (Paid klíč)**:
+  - Přidán model **`gemini-helium`** do výběru v Nastavení AI i v hlavičce AI chatu, do `PAID_ONLY_GEMINI_MODELS` (automatické směrování na Paid klíč) a do `build_gemini_generation_config` (podpora `LOW`/`MEDIUM`/`HIGH`/`XHIGH`, limit `maxOutputTokens=16384` bez `temperature`, čímž je odstraněno usekávání JSON odpovědí na 8192 tokenech).
+- **Oprava pořadí záložních modelů a limitu výstupních tokenů**:
+  - `gemini-4-hydrogen` je nyní v záložním řetězci před `gemini-3.8-flash` (na Paid klíči je pořadí `gemini-4-neon` / `gemini-4-carbon` / `gemini-helium` ➔ `gemini-4-hydrogen` ➔ `gemini-3.8-flash`).
+  - Zvýšen limit `maxOutputTokens` pro analýzu (`32768` pro `MEDIUM`/`HIGH`/`XHIGH`) i chat (`16384` / `24576`), aby myšlenkové tokeny neusekávaly JSON výstup.
+  - Opraveno přepisování Paid klíče osobním free klíčem uživatele v endpointu analýzy a chatu.
+- **Výběr modelu přímo v AI chatu & detailní diagnostické logování**:
+  - Do hlavičky AI chatu přidán přepínač modelu (`#ai-chat-model-select`, uložený v `localStorage`) a do upozornění o záložním modelu doplněn konkrétní důvod selhání původního modelu.
+  - Každý neúspěšný pokus modelu i každá úspěšná odpověď (včetně `finishReason` a počtů tokenů `in/out/think` z `usageMetadata`) se nyní loguje do systémových logů se striktním maskováním API klíčů.
+- **Živý stav AI analýzy, perzistentní časovač a izolace mezi protokoly**:
+  - Server nově sleduje skutečný čas spuštění (`elapsed_seconds`) a aktuální fázi analýzy (čekání na model / parsování JSON / mapování anotací na PDF / ukládání) v `/api/protocols/{id}/ai-status`.
+  - Při přepnutí na jiný protokol nebo opuštění a znovuotevření protokolu se časovač neresetuje na `0s`, nezůstává zablokované tlačítko *Spustit* a nedochází k prolínání stavů mezi souběžně analyzovanými protokoly.
+
 ## [2.24.7] - 2026-12-06
 
 ### 🔧 Úpravy chování AI asistenta ve verzi 2.24.7
