@@ -10,7 +10,13 @@ from app.ai_service import (
     is_paid_only_gemini_model,
     build_tier_model_plan,
     get_candidate_models,
+    sanitize_ai_log_text,
+    format_gemini_response_meta,
+    set_ai_progress,
+    get_ai_progress,
+    clear_ai_progress,
 )
+from app.models import AIChatRequest
 
 class TestV2246Improvements(unittest.TestCase):
     def test_version_bump_to_2_24_6(self):
@@ -19,6 +25,7 @@ class TestV2246Improvements(unittest.TestCase):
     def test_paid_only_model_detection(self):
         self.assertTrue(is_paid_only_gemini_model("gemini-4-neon"))
         self.assertTrue(is_paid_only_gemini_model("gemini-4-carbon"))
+        self.assertTrue(is_paid_only_gemini_model("gemini-helium"))
         self.assertFalse(is_paid_only_gemini_model("gemini-4-hydrogen"))
         self.assertFalse(is_paid_only_gemini_model("gemini-3.8-flash"))
         self.assertFalse(is_paid_only_gemini_model("gemini-3.6-flash"))
@@ -45,18 +52,38 @@ class TestV2246Improvements(unittest.TestCase):
         cfg_carbon_med = build_gemini_generation_config("gemini-4-carbon", "MEDIUM")
         self.assertEqual(cfg_carbon_med["thinkingConfig"]["thinkingLevel"], "MEDIUM")
 
+        # Helium supports LOW, MEDIUM, HIGH, XHIGH (clamps MINIMAL -> LOW; 16384 default maxOutputTokens; no temperature)
+        cfg_helium_xhigh = build_gemini_generation_config("gemini-helium", "XHIGH")
+        self.assertEqual(cfg_helium_xhigh["thinkingConfig"]["thinkingLevel"], "XHIGH")
+        self.assertEqual(cfg_helium_xhigh["maxOutputTokens"], 16384)
+        self.assertNotIn("temperature", cfg_helium_xhigh)
+
+        cfg_helium_min = build_gemini_generation_config("gemini-helium", "MINIMAL")
+        self.assertEqual(cfg_helium_min["thinkingConfig"]["thinkingLevel"], "LOW")
+
     def test_tier_model_plan_prioritizes_paid_for_neon_and_carbon(self):
         key_tiers = [("free", "FREE_KEY"), ("paid", "PAID_KEY")]
         candidates = get_candidate_models("gemini-4-neon")
         plan, skip_note = build_tier_model_plan(key_tiers, "gemini-4-neon", candidates, max_models_per_tier=2)
         self.assertIsNone(skip_note)
-        # Paid tier must be tried FIRST with gemini-4-neon
+        # Paid tier must be tried FIRST with gemini-4-neon, and fall back to gemini-4-hydrogen (not 3.8-flash)
         self.assertEqual(plan[0], ("paid", "PAID_KEY", "gemini-4-neon"))
+        self.assertEqual(plan[1], ("paid", "PAID_KEY", "gemini-4-hydrogen"))
         # Free tier must NEVER include gemini-4-neon or gemini-4-carbon
         free_models = [m for t, _, m in plan if t == "free"]
         self.assertNotIn("gemini-4-neon", free_models)
         self.assertNotIn("gemini-4-carbon", free_models)
+        self.assertEqual(free_models[0], "gemini-4-hydrogen")
         self.assertIn("gemini-3.8-flash", free_models)
+
+    def test_paid_only_neon_and_carbon_fallback_order(self):
+        key_tiers = [("paid", "PAID_KEY")]
+        for paid_model in ("gemini-4-neon", "gemini-4-carbon"):
+            candidates = get_candidate_models(paid_model)
+            plan, skip_note = build_tier_model_plan(key_tiers, paid_model, candidates, max_models_per_tier=3)
+            self.assertIsNone(skip_note)
+            models = [m for _, _, m in plan]
+            self.assertEqual(models, [paid_model, "gemini-4-hydrogen", "gemini-3.8-flash"])
 
     def test_tier_model_plan_skips_paid_models_when_only_free_key(self):
         key_tiers = [("free", "FREE_KEY")]
@@ -67,7 +94,8 @@ class TestV2246Improvements(unittest.TestCase):
         models = [m for _, _, m in plan]
         self.assertNotIn("gemini-4-carbon", models)
         self.assertNotIn("gemini-4-neon", models)
-        self.assertEqual(models[0], "gemini-3.8-flash")
+        self.assertEqual(models[0], "gemini-4-hydrogen")
+        self.assertIn("gemini-3.8-flash", models)
 
     def test_tier_model_plan_keeps_free_first_for_free_models(self):
         key_tiers = [("free", "FREE_KEY"), ("paid", "PAID_KEY")]
@@ -81,10 +109,12 @@ class TestV2246Improvements(unittest.TestCase):
         html = (root / "app" / "templates" / "index.html").read_text(encoding="utf-8")
         self.assertIn('value="gemini-4-neon"', html)
         self.assertIn('value="gemini-4-carbon"', html)
+        self.assertIn('value="gemini-helium"', html)
 
         app_js = (root / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
         self.assertIn("'gemini-4-neon'", app_js)
         self.assertIn("'gemini-4-carbon'", app_js)
+        self.assertIn("'gemini-helium'", app_js)
         self.assertIn("_openStudioSeq", app_js)
 
         pdf_js = (root / "app" / "static" / "js" / "pdf_viewer.js").read_text(encoding="utf-8")
@@ -107,6 +137,71 @@ class TestV2246Improvements(unittest.TestCase):
         self.assertNotIn("zaokrouhlete výsledek", ai_src)
         self.assertNotIn("rozeberte konkrétní vlivy", ai_src)
         self.assertNotIn("používejte neosobní trpný rod", ai_src)
+
+    def test_chat_model_selector_and_diagnostics(self):
+        # AIChatRequest accepts explicit model override
+        req = AIChatRequest(message="Zkontroluj graf", thinking_level="MEDIUM", model="gemini-4-neon")
+        self.assertEqual(req.model, "gemini-4-neon")
+
+        # Sanitizer must strip raw API keys from URLs and error strings
+        leaked_url = "https://generativelanguage.googleapis.com/v1beta/models/x:generateContent?key=AIzaSyDummySecretKey1234567890abcd"
+        self.assertNotIn("AIzaSyDummySecretKey", sanitize_ai_log_text(leaked_url))
+        self.assertIn("[REDACTED]", sanitize_ai_log_text(leaked_url))
+
+        leaked_aq = "Error using AQ.Ab8RN6DummySecretKey1234567890abcdefg failed"
+        self.assertNotIn("AQ.Ab8RN6Dummy", sanitize_ai_log_text(leaked_aq))
+        self.assertIn("[REDACTED_KEY]", sanitize_ai_log_text(leaked_aq))
+
+        # Usage metadata formatter
+        meta = format_gemini_response_meta({
+            "candidates": [{"finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 1200, "candidatesTokenCount": 450, "thoughtsTokenCount": 300}
+        })
+        self.assertIn("finish=STOP", meta)
+        self.assertIn("in:1200/out:450/think:300", meta)
+
+        # UI and backend wiring
+        root = Path(__file__).resolve().parent.parent
+        html = (root / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="ai-chat-model-select"', html)
+
+        app_js = (root / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("ai-chat-model-select", app_js)
+        self.assertIn("model: chatModelVal", app_js)
+
+        ai_src = (root / "app" / "ai_service.py").read_text(encoding="utf-8")
+        self.assertIn('action="ai_chat_attempt_failed"', ai_src)
+        self.assertIn('action="ai_analysis_attempt_failed"', ai_src)
+        self.assertIn("požadovaný '{preferred_model}' selhal: {last_error}", ai_src)
+
+    def test_ai_progress_tracking_and_persistent_timer(self):
+        proto_id = 999999
+        clear_ai_progress(proto_id)
+        self.assertIsNone(get_ai_progress(proto_id))
+
+        set_ai_progress(proto_id, "calling_model", "Čekám na odpověď...", model="gemini-4-neon", attempt=1, reset_timer=True)
+        p1 = get_ai_progress(proto_id)
+        self.assertIsNotNone(p1)
+        self.assertEqual(p1["stage"], "calling_model")
+        self.assertEqual(p1["model"], "gemini-4-neon")
+        self.assertGreaterEqual(p1["elapsed_seconds"], 0)
+        first_started = p1["started_at"]
+
+        # Updating stage without reset_timer must preserve started_at
+        set_ai_progress(proto_id, "parsing_json", "Odpověď přijata, parsuji JSON...")
+        p2 = get_ai_progress(proto_id)
+        self.assertEqual(p2["stage"], "parsing_json")
+        self.assertEqual(p2["started_at"], first_started)
+        self.assertEqual(p2["model"], "gemini-4-neon")
+
+        clear_ai_progress(proto_id)
+        self.assertIsNone(get_ai_progress(proto_id))
+
+        root = Path(__file__).resolve().parent.parent
+        app_js = (root / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("stopAIPolling", app_js)
+        self.assertIn("data.progress.elapsed_seconds", app_js)
+        self.assertIn("data.progress.stage_label", app_js)
 
 if __name__ == "__main__":
     unittest.main()

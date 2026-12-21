@@ -615,6 +615,9 @@ const App = {
   // View Navigation
   showView(viewName) {
     this.currentView = viewName;
+    if (viewName !== 'studio') {
+      this.stopAIPolling(false);
+    }
     document.querySelectorAll('.view-section').forEach(el => el.style.display = 'none');
     document.querySelectorAll('.sidebar-nav-btn, .nav-link').forEach(el => el.classList.remove('active'));
 
@@ -1356,28 +1359,80 @@ const App = {
     });
   },
 
-  pollAIStatus(protoId) {
+  stopAIPolling(resetButton = true) {
     if (this._aiPollInterval) {
       clearInterval(this._aiPollInterval);
       this._aiPollInterval = null;
     }
-    const sumText = document.getElementById('ai-drawer-summary-text');
-    if (sumText) sumText.innerHTML = '<em>Probíhá hloubková analýza protokolu pomocí AI...</em> <span id="ai-timer-count" style="font-weight:600; color:var(--primary); font-family:\'JetBrains Mono\'; margin-left:6px;">(na pozadí)</span>';
+    if (this._aiTimerTickInterval) {
+      clearInterval(this._aiTimerTickInterval);
+      this._aiTimerTickInterval = null;
+    }
+    if (resetButton) {
+      const btn = document.getElementById('btn-run-ai-action');
+      if (btn) {
+        btn.textContent = '↻ Spustit';
+        btn.disabled = false;
+      }
+    }
+  },
 
+  pollAIStatus(protoId, opts = {}) {
+    this.stopAIPolling(false);
+
+    const mode = opts.mode || 'merge';
+    const showAlertOnError = Boolean(opts.showAlertOnError);
+    const openDrawerOnReady = Boolean(opts.openDrawerOnReady);
+
+    const btn = document.getElementById('btn-run-ai-action');
+    if (btn && this.currentProtocol && this.currentProtocol.id === protoId) {
+      btn.textContent = 'Analyzuji...';
+      btn.disabled = true;
+    }
+
+    let startedAtMs = Date.now();
+    let hasServerTime = false;
+    let currentStageLabel = 'Probíhá hloubková analýza protokolu pomocí AI...';
     let secondsElapsed = 0;
-    this._aiPollInterval = setInterval(async () => {
-      secondsElapsed += 2;
+
+    const renderProgress = () => {
+      if (!this.currentProtocol || this.currentProtocol.id !== protoId) return;
+      secondsElapsed = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
+      const sumText = document.getElementById('ai-drawer-summary-text');
+      if (sumText) {
+        sumText.innerHTML = `<em>${this.escape(currentStageLabel)}</em> <span id="ai-timer-count" style="font-weight:600; color:var(--primary); font-family:'JetBrains Mono'; margin-left:6px;">(${secondsElapsed}s)</span>`;
+      }
+    };
+
+    renderProgress();
+
+    // Smooth 1s visual timer tick synced to server started_at
+    this._aiTimerTickInterval = setInterval(() => {
       if (!this.currentProtocol || this.currentProtocol.id !== protoId) {
-        clearInterval(this._aiPollInterval);
-        this._aiPollInterval = null;
+        this.stopAIPolling(false);
         return;
       }
-      const timerEl = document.getElementById('ai-timer-count');
-      if (timerEl) timerEl.textContent = `(${secondsElapsed}s)`;
+      renderProgress();
+    }, 1000);
+
+    const pollOnce = async () => {
+      if (!this.currentProtocol || this.currentProtocol.id !== protoId) {
+        this.stopAIPolling(false);
+        return;
+      }
+      secondsElapsed = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
 
       if (secondsElapsed > 360) {
-        clearInterval(this._aiPollInterval);
-        this._aiPollInterval = null;
+        this.stopAIPolling(true);
+        const timeoutMsg = "AI analýza překročila časový limit 360 sekund. Zkuste to prosím znovu nebo zvolte rychlejší model / nižší úroveň uvažování (Thinking level) v Nastavení.";
+        const fallbackCont = document.getElementById('ai-drawer-fallback-container');
+        if (fallbackCont && this.currentProtocol && this.currentProtocol.id === protoId) {
+          fallbackCont.innerHTML = `<div class="ai-fallback-alert" style="background:rgba(239,68,68,0.12); border:1px solid var(--accent-red); color:var(--accent-red); padding:8px 10px; border-radius:6px; font-size:0.8rem; margin-bottom:8px;">⚠️ ${this.escape(timeoutMsg)}</div>`;
+          fallbackCont.style.display = 'block';
+        }
+        if (showAlertOnError && this.currentProtocol && this.currentProtocol.id === protoId) {
+          await AppModal.alert({ title: "Časový limit analýzy", message: timeoutMsg });
+        }
         return;
       }
 
@@ -1385,33 +1440,64 @@ const App = {
         const resp = await fetch(`/api/protocols/${protoId}/ai-status`);
         if (!resp.ok) return;
         const data = await resp.json();
-        if (data.status === 'ready' && data.proposals) {
-          clearInterval(this._aiPollInterval);
-          this._aiPollInterval = null;
-          if (this.currentProtocol && this.currentProtocol.id === protoId) {
-            this.currentProtocol.ai_proposals = data.proposals;
-            this.currentProtocol.ai_status = 'ready';
-            this.setAIResult(data.proposals);
-            if (data.proposals.model_used) {
-              this.updateAllAIModelBadges(data.proposals.model_used);
+        if (!this.currentProtocol || this.currentProtocol.id !== protoId) {
+          this.stopAIPolling(false);
+          return;
+        }
+
+        if (data.status === 'analyzing' && data.progress) {
+          if (typeof data.progress.elapsed_seconds === 'number') {
+            const serverStartedMs = Date.now() - (data.progress.elapsed_seconds * 1000);
+            if (!hasServerTime || Math.abs(serverStartedMs - startedAtMs) > 2500) {
+              startedAtMs = serverStartedMs;
+              hasServerTime = true;
             }
-            if (window.PDFStudio) {
-              window.PDFStudio.setAIProposals(data.proposals.annotations || []);
-              window.PDFStudio.renderAIProposals();
-            }
-            this.showToast("AI analýza na pozadí byla dokončena!");
           }
+          if (data.progress.stage_label) {
+            currentStageLabel = data.progress.stage_label;
+          }
+          renderProgress();
+        } else if (data.status === 'ready' && data.proposals) {
+          this.stopAIPolling(true);
+          this.currentProtocol.ai_proposals = data.proposals;
+          this.currentProtocol.ai_status = 'ready';
+          this.setAIResult(data.proposals);
+          if (data.proposals.model_used) {
+            this.updateAllAIModelBadges(data.proposals.model_used);
+          }
+          if (window.PDFStudio) {
+            window.PDFStudio.setAIProposals(data.proposals.annotations || []);
+            window.PDFStudio.renderAIProposals();
+          }
+          if (openDrawerOnReady) {
+            const drawer = document.getElementById('studio-ai-drawer');
+            if (drawer) drawer.style.display = 'flex';
+            this.ensureOppositePanels('ai');
+          }
+          this.showToast(mode === 'replace' ? "AI analýza byla kompletně přegenerována!" : "AI analýza na pozadí byla dokončena!");
         } else if (data.status === 'failed') {
-          clearInterval(this._aiPollInterval);
-          this._aiPollInterval = null;
-          if (this.currentProtocol && this.currentProtocol.id === protoId) {
-            this.currentProtocol.ai_status = 'failed';
+          this.stopAIPolling(true);
+          this.currentProtocol.ai_status = 'failed';
+          const errMsg = data.error || "Neznámá chyba AI analýzy.";
+          const fallbackCont = document.getElementById('ai-drawer-fallback-container');
+          if (fallbackCont) {
+            fallbackCont.innerHTML = `<div class="ai-fallback-alert" style="background:rgba(239,68,68,0.12); border:1px solid var(--accent-red); color:var(--accent-red); padding:8px 10px; border-radius:6px; font-size:0.8rem; margin-bottom:8px;">⚠️ ${this.escape(errMsg)}</div>`;
+            fallbackCont.style.display = 'block';
           }
+          if (showAlertOnError) {
+            await AppModal.alert({ title: "Chyba AI analýzy", message: errMsg });
+          }
+        } else if (data.status === 'idle') {
+          this.stopAIPolling(true);
         }
       } catch (e) {
         console.warn("Poll AI status error:", e);
       }
-    }, 2000);
+    };
+
+    // Immediate sync so re-entering a running protocol shows real elapsed time & stage right away
+    pollOnce();
+    this._aiPollInterval = setInterval(pollOnce, 2000);
   },
 
   renderProtocolsTable(protocols) {
@@ -1673,6 +1759,9 @@ const App = {
   // Open Correction Studio
   async openStudio(protoId) {
     const seq = (this._openStudioSeq = (this._openStudioSeq || 0) + 1);
+    this.stopAIPolling(true);
+    const fallbackCont = document.getElementById('ai-drawer-fallback-container');
+    if (fallbackCont) fallbackCont.style.display = 'none';
     try {
       this.setAIResult(null);
       const resp = await fetch(`/api/protocols/${protoId}`);
@@ -3927,33 +4016,18 @@ const App = {
       if (!ok) return;
     }
 
+    const protoId = this.currentProtocol.id;
     const btn = document.getElementById('btn-run-ai-action');
-    const origText = btn ? btn.textContent : '↻ Spustit';
     if (btn) {
       btn.textContent = 'Analyzuji...';
       btn.disabled = true;
     }
 
     const sumText = document.getElementById('ai-drawer-summary-text');
-    if (sumText) sumText.innerHTML = '<em>Probíhá hloubková analýza protokolu pomocí AI...</em> <span id="ai-timer-count" style="font-weight:600; color:var(--primary); font-family:\'JetBrains Mono\'; margin-left:6px;">(0s)</span>';
+    if (sumText) sumText.innerHTML = '<em>Spouštím AI analýzu na pozadí...</em> <span id="ai-timer-count" style="font-weight:600; color:var(--primary); font-family:\'JetBrains Mono\'; margin-left:6px;">(0s)</span>';
 
     const fallbackCont = document.getElementById('ai-drawer-fallback-container');
     if (fallbackCont) fallbackCont.style.display = 'none';
-
-    const protoId = this.currentProtocol.id;
-    let pollInterval = null;
-    let secondsElapsed = 0;
-
-    const cleanup = () => {
-      if (pollInterval) {
-        clearInterval(pollInterval);
-        pollInterval = null;
-      }
-      if (btn) {
-        btn.textContent = origText;
-        btn.disabled = false;
-      }
-    };
 
     try {
       const thinkingSelect = document.getElementById('ai-drawer-thinking-select');
@@ -3970,83 +4044,37 @@ const App = {
           const errData = await resp.json();
           errMessage = errData.detail || errData.message || errMessage;
         } catch (_) {}
-        cleanup();
-        if (fallbackCont) {
-          fallbackCont.innerHTML = `<div class="ai-fallback-alert" style="background:rgba(239,68,68,0.12); border:1px solid var(--accent-red); color:var(--accent-red); padding:8px 10px; border-radius:6px; font-size:0.8rem; margin-bottom:8px;">⚠️ ${this.escape(errMessage)}</div>`;
-          fallbackCont.style.display = 'block';
+        if (this.currentProtocol && this.currentProtocol.id === protoId) {
+          this.stopAIPolling(true);
+          if (fallbackCont) {
+            fallbackCont.innerHTML = `<div class="ai-fallback-alert" style="background:rgba(239,68,68,0.12); border:1px solid var(--accent-red); color:var(--accent-red); padding:8px 10px; border-radius:6px; font-size:0.8rem; margin-bottom:8px;">⚠️ ${this.escape(errMessage)}</div>`;
+            fallbackCont.style.display = 'block';
+          }
+          await AppModal.alert({ title: "Chyba AI analýzy", message: errMessage });
         }
-        await AppModal.alert({ title: "Chyba AI analýzy", message: errMessage });
         return;
       }
 
-      // Enter polling loop for background task completion
-      pollInterval = setInterval(async () => {
-        secondsElapsed += 2;
-        const timerEl = document.getElementById('ai-timer-count');
-        if (timerEl) {
-          timerEl.textContent = `(${secondsElapsed}s)`;
-        }
-
-        // Failsafe timeout at 360 seconds
-        if (secondsElapsed > 360) {
-          cleanup();
-          const timeoutMsg = "AI analýza překročila časový limit 360 sekund. Zkuste to prosím znovu nebo zvolte rychlejší model / nižší úroveň uvažování (Thinking level) v Nastavení.";
-          if (fallbackCont) {
-            fallbackCont.innerHTML = `<div class="ai-fallback-alert" style="background:rgba(239,68,68,0.12); border:1px solid var(--accent-red); color:var(--accent-red); padding:8px 10px; border-radius:6px; font-size:0.8rem; margin-bottom:8px;">⚠️ ${this.escape(timeoutMsg)}</div>`;
-            fallbackCont.style.display = 'block';
-          }
-          await AppModal.alert({ title: "Časový limit analýzy", message: timeoutMsg });
-          return;
-        }
-
-        try {
-          const statusResp = await fetch(`/api/protocols/${protoId}/ai-status`);
-          if (!statusResp.ok) return; // Wait for next tick
-          const statusData = await statusResp.json();
-
-          if (statusData.status === 'ready' && statusData.proposals) {
-            cleanup();
-            const data = statusData.proposals;
-            if (this.currentProtocol && this.currentProtocol.id === protoId) {
-              this.currentProtocol.ai_proposals = data;
-              this.currentProtocol.ai_status = 'ready';
-              this.setAIResult(data);
-              if (data.model_used) {
-                this.updateAllAIModelBadges(data.model_used);
-              }
-              if (window.PDFStudio) {
-                window.PDFStudio.setAIProposals(data.annotations || []);
-                window.PDFStudio.renderAIProposals();
-              }
-              const drawer = document.getElementById('studio-ai-drawer');
-              if (drawer) drawer.style.display = 'flex';
-              this.ensureOppositePanels('ai');
-              this.showToast(mode === 'replace' ? "AI analýza byla kompletně přegenerována!" : "Nové návrhy AI byly přidány k protokolu!");
-            }
-          } else if (statusData.status === 'failed') {
-            cleanup();
-            const errMsg = statusData.error || "Neznámá chyba AI analýzy.";
-            if (this.currentProtocol && this.currentProtocol.id === protoId) {
-              this.currentProtocol.ai_status = 'failed';
-            }
-            if (fallbackCont) {
-              fallbackCont.innerHTML = `<div class="ai-fallback-alert" style="background:rgba(239,68,68,0.12); border:1px solid var(--accent-red); color:var(--accent-red); padding:8px 10px; border-radius:6px; font-size:0.8rem; margin-bottom:8px;">⚠️ ${this.escape(errMsg)}</div>`;
-              fallbackCont.style.display = 'block';
-            }
-            await AppModal.alert({ title: "Chyba AI analýzy", message: errMsg });
-          }
-        } catch (pollErr) {
-          console.warn("Chyba při dotazování na stav AI analýzy:", pollErr);
-        }
-      }, 2000);
-
-    } catch (e) {
-      cleanup();
-      if (fallbackCont) {
-        fallbackCont.innerHTML = `<div class="ai-fallback-alert" style="background:rgba(239,68,68,0.12); border:1px solid var(--accent-red); color:var(--accent-red); padding:8px 10px; border-radius:6px; font-size:0.8rem; margin-bottom:8px;">⚠️ Chyba při komunikaci s AI službou: ${this.escape(e.message)}</div>`;
-        fallbackCont.style.display = 'block';
+      // If user already switched to another protocol while POST was in flight, do not touch the new protocol's UI
+      if (!this.currentProtocol || this.currentProtocol.id !== protoId) {
+        return;
       }
-      await AppModal.alert({ title: "Chyba komunikace", message: "Chyba při komunikaci s AI službou: " + e.message });
+
+      this.currentProtocol.ai_status = 'analyzing';
+      this.pollAIStatus(protoId, {
+        mode,
+        showAlertOnError: true,
+        openDrawerOnReady: true
+      });
+    } catch (e) {
+      if (this.currentProtocol && this.currentProtocol.id === protoId) {
+        this.stopAIPolling(true);
+        if (fallbackCont) {
+          fallbackCont.innerHTML = `<div class="ai-fallback-alert" style="background:rgba(239,68,68,0.12); border:1px solid var(--accent-red); color:var(--accent-red); padding:8px 10px; border-radius:6px; font-size:0.8rem; margin-bottom:8px;">⚠️ Chyba při komunikaci s AI službou: ${this.escape(e.message)}</div>`;
+          fallbackCont.style.display = 'block';
+        }
+        await AppModal.alert({ title: "Chyba komunikace", message: "Chyba při komunikaci s AI službou: " + e.message });
+      }
     }
   },
 
@@ -4408,6 +4436,7 @@ const App = {
       if (chatView) chatView.style.display = 'flex';
       const badgeDot = document.getElementById('ai-chat-badge-dot');
       if (badgeDot) badgeDot.style.display = 'none';
+      this.restoreAIChatModelPreference();
 
       const container = document.getElementById('ai-chat-messages-container');
       if (container) container.scrollTop = container.scrollHeight;
@@ -4425,6 +4454,27 @@ const App = {
       if (proposalsView) proposalsView.style.display = 'flex';
       if (chatView) chatView.style.display = 'none';
     }
+  },
+
+  saveAIChatModelPreference(val) {
+    try {
+      if (val) {
+        localStorage.setItem('praktika_ai_chat_model', val);
+      } else {
+        localStorage.removeItem('praktika_ai_chat_model');
+      }
+    } catch (e) {}
+  },
+
+  restoreAIChatModelPreference() {
+    const sel = document.getElementById('ai-chat-model-select');
+    if (!sel) return;
+    try {
+      const saved = localStorage.getItem('praktika_ai_chat_model') || '';
+      if (Array.from(sel.options).some(o => o.value === saved)) {
+        sel.value = saved;
+      }
+    } catch (e) {}
   },
 
   async loadAIChatHistory(protoId) {
@@ -4634,10 +4684,11 @@ const App = {
 
     try {
       const chatThinkingVal = document.getElementById('ai-chat-thinking-select')?.value || undefined;
+      const chatModelVal = document.getElementById('ai-chat-model-select')?.value || undefined;
       const resp = await fetch(`/api/protocols/${this.currentProtocol.id}/ai/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, thinking_level: chatThinkingVal })
+        body: JSON.stringify({ message: text, thinking_level: chatThinkingVal, model: chatModelVal })
       });
 
       const typingEl = document.getElementById('ai-chat-typing');
@@ -4925,7 +4976,7 @@ const App = {
 
         if (modelSelect) {
           const m = data.model_name || 'gemini-4-hydrogen';
-          const validModels = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+          const validModels = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
           if (validModels.includes(m)) {
             modelSelect.value = m;
             if (customInput) customInput.style.display = 'none';

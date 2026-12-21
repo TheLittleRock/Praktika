@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import time
 import base64
 import asyncio
 import random
@@ -151,7 +152,7 @@ def save_gemini_thinking_level(level: str):
     if lvl in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"):
         save_ai_setting("gemini_thinking_level", lvl)
 
-PAID_ONLY_GEMINI_MODELS = ("gemini-4-neon", "gemini-4-carbon")
+PAID_ONLY_GEMINI_MODELS = ("gemini-4-neon", "gemini-4-carbon", "gemini-helium")
 
 def is_paid_only_gemini_model(model_name: Optional[str]) -> bool:
     m = (model_name or "").lower().strip()
@@ -180,7 +181,7 @@ def build_gemini_generation_config(
 
     max_tokens = max_output_tokens
     if max_tokens is None:
-        if any(x in m for x in ("gemini-4", "gemini-3.8", "gemini-3.6", "gemini-3.5", "gemini-3.1")):
+        if any(x in m for x in ("gemini-4", "gemini-helium", "gemini-3.8", "gemini-3.6", "gemini-3.5", "gemini-3.1")):
             max_tokens = 16384
         else:
             max_tokens = 8192
@@ -197,7 +198,7 @@ def build_gemini_generation_config(
             "maxOutputTokens": max_tokens,
             "thinkingConfig": {"thinkingLevel": clamped}
         }
-    elif "gemini-4" in m:
+    elif "gemini-4" in m or "gemini-helium" in m:
         clamped = "LOW" if level == "MINIMAL" else level
         return {
             "response_mime_type": response_mime_type,
@@ -366,6 +367,79 @@ def extract_gemini_response_text(data: dict) -> Tuple[Optional[str], Optional[st
 
     return str(text_val).strip(), None
 
+def sanitize_ai_log_text(text: Any) -> str:
+    """Strips API keys or sensitive query params from error/log strings so raw keys are never logged or exposed."""
+    s = str(text or "")
+    s = re.sub(r'([?&]key=)[^&\s"\']+', r'\1[REDACTED]', s)
+    s = re.sub(r'\b(AIza[0-9A-Za-z_\-]{20,}|AQ\.[0-9A-Za-z_\-\.]{20,})\b', '[REDACTED_KEY]', s)
+    return s
+
+def format_gemini_response_meta(data: Any) -> str:
+    """Extracts finishReason and token usageMetadata from a Gemini API response for diagnostic logging."""
+    if not isinstance(data, dict):
+        return ""
+    parts = []
+    try:
+        cands = data.get("candidates") or []
+        if cands and isinstance(cands[0], dict):
+            fr = cands[0].get("finishReason")
+            if fr:
+                parts.append(f"finish={fr}")
+    except Exception:
+        pass
+    usage = data.get("usageMetadata")
+    if isinstance(usage, dict):
+        tok_bits = []
+        if usage.get("promptTokenCount") is not None:
+            tok_bits.append(f"in:{usage['promptTokenCount']}")
+        if usage.get("candidatesTokenCount") is not None:
+            tok_bits.append(f"out:{usage['candidatesTokenCount']}")
+        if usage.get("thoughtsTokenCount") is not None:
+            tok_bits.append(f"think:{usage['thoughtsTokenCount']}")
+        if tok_bits:
+            parts.append("tokens=" + "/".join(tok_bits))
+    return ", ".join(parts)
+
+# In-memory live progress tracker for running background AI analyses (per protocol_id)
+AI_ANALYSIS_PROGRESS: Dict[int, Dict[str, Any]] = {}
+
+def set_ai_progress(
+    proto_id: int,
+    stage: str,
+    stage_label: str,
+    model: Optional[str] = None,
+    attempt: Optional[int] = None,
+    reset_timer: bool = False
+) -> None:
+    now = time.time()
+    prev = AI_ANALYSIS_PROGRESS.get(proto_id)
+    started_at = now if (reset_timer or not prev or not prev.get("started_at")) else prev["started_at"]
+    AI_ANALYSIS_PROGRESS[proto_id] = {
+        "stage": stage,
+        "stage_label": stage_label,
+        "model": model or (prev.get("model") if prev and not reset_timer else None),
+        "attempt": attempt if attempt is not None else (prev.get("attempt") if prev and not reset_timer else None),
+        "started_at": started_at,
+        "updated_at": now,
+    }
+
+def get_ai_progress(proto_id: int) -> Optional[Dict[str, Any]]:
+    info = AI_ANALYSIS_PROGRESS.get(proto_id)
+    if not info:
+        return None
+    elapsed = max(0, int(time.time() - float(info.get("started_at", time.time()))))
+    return {
+        "stage": info.get("stage", "analyzing"),
+        "stage_label": info.get("stage_label", "Probíhá analýza protokolu..."),
+        "model": info.get("model"),
+        "attempt": info.get("attempt"),
+        "started_at": info.get("started_at"),
+        "elapsed_seconds": elapsed,
+    }
+
+def clear_ai_progress(proto_id: int) -> None:
+    AI_ANALYSIS_PROGRESS.pop(proto_id, None)
+
 def repair_json_latex(raw: str) -> str:
     """
     Escapes unescaped LaTeX backslashes in JSON strings emitted by LLMs (e.g. \\frac, \\text, \\right, \\sqrt, \\sigma)
@@ -513,8 +587,8 @@ def get_candidate_models(preferred: Optional[str] = None) -> List[str]:
     if pref:
         candidates.append(pref)
     for m in [
-        "gemini-3.8-flash",
         "gemini-4-hydrogen",
+        "gemini-3.8-flash",
         "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
@@ -611,6 +685,7 @@ async def run_background_ai_analysis(
     user: Optional[dict] = None
 ):
     """Run AI analysis asynchronously in background and store proposals in database."""
+    set_ai_progress(proto_id, "preparing", "Připravuji PDF a pokyny pro AI...", reset_timer=True)
     conn = get_db()
     cur = conn.cursor()
     cur.execute("UPDATE protocols SET ai_status = 'analyzing' WHERE id = ?", (proto_id,))
@@ -626,6 +701,7 @@ async def run_background_ai_analysis(
             thinking_level=thinking_level
         )
 
+        set_ai_progress(proto_id, "saving", "Ukládám výsledky analýzy do databáze...")
         conn = get_db()
         cur = conn.cursor()
 
@@ -644,6 +720,7 @@ async def run_background_ai_analysis(
         cur.execute("UPDATE protocols SET ai_proposals_json = ?, ai_status = 'ready' WHERE id = ?", (json.dumps(dumped, ensure_ascii=False), proto_id))
         conn.commit()
         conn.close()
+        clear_ai_progress(proto_id)
 
         if user:
             log_event(
@@ -663,6 +740,7 @@ async def run_background_ai_analysis(
         cur.execute("UPDATE protocols SET ai_status = 'failed', ai_proposals_json = ? WHERE id = ?", (err_payload, proto_id))
         conn.commit()
         conn.close()
+        clear_ai_progress(proto_id)
 
 async def analyze_protocol(
     proto_id: int, 
@@ -943,8 +1021,9 @@ ZÁVAZNÁ PRAVIDLA:
 
     desired_thinking = (thinking_level or get_gemini_thinking_level("analysis")).strip().upper()
     preferred_model = (custom_model or get_ai_setting("gemini_model") or get_ai_setting("ai_model", "gemini-4-hydrogen")).strip()
-    all_candidates = get_candidate_models(custom_model)
-    attempt_plan, paid_skip_note = build_tier_model_plan(key_tiers, preferred_model, all_candidates, max_models_per_tier=2)
+    all_candidates = get_candidate_models(preferred_model)
+    max_per_tier = 3 if len(key_tiers) == 1 else 2
+    attempt_plan, paid_skip_note = build_tier_model_plan(key_tiers, preferred_model, all_candidates, max_models_per_tier=max_per_tier)
     models_to_try = list(dict.fromkeys(m for _, _, m in attempt_plan))
 
     parts = []
@@ -959,11 +1038,15 @@ ZÁVAZNÁ PRAVIDLA:
 
     last_error = None
     fallback_note = None
+    log_uid = user.get("id") if isinstance(user, dict) else None
+    log_uname = user.get("username") if isinstance(user, dict) else None
 
     for tier_name, api_key, model_name in attempt_plan:
         # Fallback model uses LOW thinking level to guarantee fast response without timeouts
         effective_thinking = "LOW" if model_name != preferred_model else desired_thinking
-        cfg = build_gemini_generation_config(model_name, effective_thinking, "application/json")
+        # Thinking tokens count toward maxOutputTokens in Gemini; allow 32768 for MEDIUM/HIGH/XHIGH to prevent mid-JSON truncation
+        analysis_max_tokens = 32768 if effective_thinking in ("MEDIUM", "HIGH", "XHIGH") else None
+        cfg = build_gemini_generation_config(model_name, effective_thinking, "application/json", max_output_tokens=analysis_max_tokens)
         gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         payload = {
             "contents": [{"parts": parts}],
@@ -973,6 +1056,15 @@ ZÁVAZNÁ PRAVIDLA:
         max_attempts = 2 if model_name == preferred_model else 1
         for attempt in range(max_attempts):
             try:
+                attempt_suffix = f" (pokus {attempt+1}/{max_attempts})" if max_attempts > 1 and attempt > 0 else ""
+                fb_prefix = "Záložní model " if model_name != preferred_model else "Model "
+                set_ai_progress(
+                    proto_id,
+                    "calling_model",
+                    f"Čekám na odpověď: {fb_prefix}{model_name} ({tier_name}, {effective_thinking}){attempt_suffix}...",
+                    model=model_name,
+                    attempt=attempt + 1
+                )
                 async with httpx.AsyncClient(timeout=analysis_timeout) as client:
                     resp = await client.post(gemini_url, json=payload)
                     if resp.status_code == 400 and "thinkingConfig" in cfg:
@@ -992,12 +1084,49 @@ ZÁVAZNÁ PRAVIDLA:
                         }
                         resp = await client.post(gemini_url, json=text_payload)
                     if resp.status_code == 200:
+                        set_ai_progress(
+                            proto_id,
+                            "parsing_json",
+                            f"Odpověď od {model_name} přijata, parsuji JSON...",
+                            model=model_name,
+                            attempt=attempt + 1
+                        )
                         data = resp.json()
+                        resp_meta = format_gemini_response_meta(data)
                         raw_text, extract_err = extract_gemini_response_text(data)
                         if extract_err or not raw_text:
-                            last_error = f"{model_name} ({tier_name}): {extract_err or 'Prázdný text'}"
+                            last_error = sanitize_ai_log_text(f"{model_name} ({tier_name}): {extract_err or 'Prázdný text'}")
+                            log_event(
+                                level="WARNING",
+                                category="ai",
+                                user_id=log_uid,
+                                user_name=log_uname,
+                                action="ai_analysis_attempt_failed",
+                                details=f"Protokol #{proto_id} | pokus {attempt+1}/{max_attempts} | {model_name} ({tier_name}, thinking={effective_thinking}) selhal: {last_error}" + (f" [{resp_meta}]" if resp_meta else "")
+                            )
                             continue
-                        parsed = robust_json_loads(raw_text)
+                        try:
+                            parsed = robust_json_loads(raw_text)
+                        except ValueError as json_err:
+                            finish_reason = None
+                            try:
+                                finish_reason = data.get("candidates", [{}])[0].get("finishReason")
+                            except Exception:
+                                pass
+                            trunc_note = " [odpověď useknuta limitem MAX_TOKENS]" if finish_reason == "MAX_TOKENS" else ""
+                            last_error = sanitize_ai_log_text(f"neplatný JSON ({tier_name} klíč, {model_name}{trunc_note}: {json_err})")
+                            log_event(
+                                level="WARNING",
+                                category="ai",
+                                user_id=log_uid,
+                                user_name=log_uname,
+                                action="ai_analysis_attempt_failed",
+                                details=f"Protokol #{proto_id} | pokus {attempt+1}/{max_attempts} | {model_name} ({tier_name}, thinking={effective_thinking}) selhal: {last_error}" + (f" [{resp_meta}]" if resp_meta else "")
+                            )
+                            if attempt == 0 and max_attempts > 1 and finish_reason != "MAX_TOKENS":
+                                await asyncio.sleep(0.8 + random.uniform(0.1, 0.3))
+                                continue
+                            break
 
                         notes = []
                         if paid_skip_note:
@@ -1008,14 +1137,27 @@ ZÁVAZNÁ PRAVIDLA:
                             notes.append(f"Záložní model '{model_name}' (požadovaný '{preferred_model}' selhal: {last_error})")
                         fallback_note = "; ".join(notes) if notes else None
 
+                        used_thinking = cfg.get("thinkingConfig", {}).get("thinkingLevel") or effective_thinking
+                        set_ai_progress(
+                            proto_id,
+                            "resolving_annotations",
+                            f"Mapuji {len(parsed.get('annotations', []))} anotací na stránky PDF...",
+                            model=model_name,
+                            attempt=attempt + 1
+                        )
+                        meta_suffix = f" [{resp_meta}]" if resp_meta else ""
+                        fb_suffix = f" | Fallback: {fallback_note}" if fallback_note else ""
                         log_event(
                             level="INFO",
                             category="ai",
+                            user_id=log_uid,
+                            user_name=log_uname,
                             action="ai_analysis_success",
-                            details=f"Úspěšná AI analýza protokolu #{proto_id} modelem {model_name} ({tier_name} klíč, {len(parsed.get('annotations', []))} anotací, {len(parsed.get('deductions', []))} srážek)."
+                            details=sanitize_ai_log_text(
+                                f"Úspěšná AI analýza protokolu #{proto_id} modelem {model_name} ({tier_name} klíč, thinking={used_thinking}, {len(parsed.get('annotations', []))} anotací, {len(parsed.get('deductions', []))} srážek){meta_suffix}{fb_suffix}"
+                            )
                         )
 
-                        used_thinking = cfg.get("thinkingConfig", {}).get("thinkingLevel") or effective_thinking
                         return build_resolved_result(
                             proto_id, 
                             parsed, 
@@ -1032,7 +1174,15 @@ ZÁVAZNÁ PRAVIDLA:
                             err_msg = resp.json().get("error", {}).get("message", "")
                         except Exception:
                             err_msg = resp.text[:200]
-                        last_error = f"HTTP {resp.status_code} ({tier_name} klíč, {model_name}: {err_msg or ('model je dočasně přetížen' if resp.status_code == 503 else 'vyčerpaný limit kvóty')})"
+                        last_error = sanitize_ai_log_text(f"HTTP {resp.status_code} ({tier_name} klíč, {model_name}: {err_msg or ('model je dočasně přetížen' if resp.status_code == 503 else 'vyčerpaný limit kvóty')})")
+                        log_event(
+                            level="WARNING",
+                            category="ai",
+                            user_id=log_uid,
+                            user_name=log_uname,
+                            action="ai_analysis_attempt_failed",
+                            details=f"Protokol #{proto_id} | pokus {attempt+1}/{max_attempts} | {model_name} ({tier_name}, thinking={effective_thinking}) selhal: {last_error}"
+                        )
                         if attempt == 0 and max_attempts > 1:
                             await asyncio.sleep(1.0 + random.uniform(0.1, 0.4))
                             continue
@@ -1043,25 +1193,42 @@ ZÁVAZNÁ PRAVIDLA:
                             err_msg = resp.json().get("error", {}).get("message", "")
                         except Exception:
                             err_msg = resp.text[:300]
-                        last_error = f"HTTP {resp.status_code} ({tier_name} klíč, {model_name}): {err_msg}"
+                        last_error = sanitize_ai_log_text(f"HTTP {resp.status_code} ({tier_name} klíč, {model_name}): {err_msg}")
+                        log_event(
+                            level="WARNING",
+                            category="ai",
+                            user_id=log_uid,
+                            user_name=log_uname,
+                            action="ai_analysis_attempt_failed",
+                            details=f"Protokol #{proto_id} | pokus {attempt+1}/{max_attempts} | {model_name} ({tier_name}, thinking={effective_thinking}) selhal: {last_error}"
+                        )
                         break
             except Exception as e:
-                err_msg = str(e).strip() or type(e).__name__
+                err_msg = sanitize_ai_log_text(str(e).strip() or type(e).__name__)
                 is_timeout = isinstance(e, httpx.TimeoutException)
                 if is_timeout:
                     err_msg = f"vypršel časový limit (timeout po {int(analysis_timeout)} s)"
                 last_error = f"chyba spojení ({tier_name} klíč, {model_name}: {err_msg})"
-                print(f"Exception connecting to {model_name} ({tier_name}, attempt {attempt+1}):", err_msg)
+                log_event(
+                    level="WARNING",
+                    category="ai",
+                    user_id=log_uid,
+                    user_name=log_uname,
+                    action="ai_analysis_attempt_failed",
+                    details=f"Protokol #{proto_id} | pokus {attempt+1}/{max_attempts} | {model_name} ({tier_name}, thinking={effective_thinking}) selhal: {last_error}"
+                )
                 # NEVER retry on timeout! Only retry on transient socket errors
                 if not is_timeout and attempt == 0 and max_attempts > 1:
                     await asyncio.sleep(0.8 + random.uniform(0.1, 0.3))
                     continue
                 break
 
-    err_final = f"AI asistent nemohl protokol vyhodnotit. Zkoušené klíče a modely ({', '.join(models_to_try)}) selhaly: {last_error or 'Chyba připojení nebo vyčerpaná kvóta'}."
+    err_final = sanitize_ai_log_text(f"AI asistent nemohl protokol vyhodnotit. Zkoušené klíče a modely ({', '.join(models_to_try)}) selhaly: {last_error or 'Chyba připojení nebo vyčerpaná kvóta'}.")
     log_event(
         level="ERROR",
         category="ai",
+        user_id=log_uid,
+        user_name=log_uname,
         action="ai_analysis_failed",
         details=f"Selhání AI analýzy protokolu #{proto_id}: {err_final}"
     )
@@ -1302,6 +1469,7 @@ async def chat_with_ai(
     key_tier_used: Optional[str] = None
     thinking_level_used: Optional[str] = None
     fallback_note: Optional[str] = None
+    chat_resp_meta: str = ""
 
     target_lang = (language or get_ai_setting("ai_language", "cs")).strip().lower()
     if target_lang == "sk":
@@ -1450,8 +1618,9 @@ ODPOVĚZ VÝHRADNĚ VE FORMÁTU PŘÍSNÉHO JSON S TOUTO STRUKTUROU:
 
         desired_thinking = (thinking_level or get_gemini_thinking_level("chat")).strip().upper()
         preferred_model = (custom_model or get_ai_setting("gemini_model") or get_ai_setting("ai_model", "gemini-4-hydrogen")).strip()
-        all_candidates = get_candidate_models(custom_model)
-        attempt_plan, paid_skip_note = build_tier_model_plan(key_tiers, preferred_model, all_candidates, max_models_per_tier=2)
+        all_candidates = get_candidate_models(preferred_model)
+        max_per_tier = 3 if len(key_tiers) == 1 else 2
+        attempt_plan, paid_skip_note = build_tier_model_plan(key_tiers, preferred_model, all_candidates, max_models_per_tier=max_per_tier)
         models_to_try = list(dict.fromkeys(m for _, _, m in attempt_plan))
 
         chat_parts = []
@@ -1464,9 +1633,15 @@ ODPOVĚZ VÝHRADNĚ VE FORMÁTU PŘÍSNÉHO JSON S TOUTO STRUKTUROU:
             })
         chat_parts.append({"text": prompt})
 
+        log_uid = user.get("id") if isinstance(user, dict) else None
+        log_uname = user.get("username") if isinstance(user, dict) else None
+        chat_resp_meta = ""
+
         for tier_name, api_key, model_name in attempt_plan:
             effective_thinking = "LOW" if model_name != preferred_model else desired_thinking
-            cfg = build_gemini_generation_config(model_name, effective_thinking, "application/json", max_output_tokens=8192)
+            # Thinking tokens count toward maxOutputTokens in Gemini; avoid starving HIGH/XHIGH chat responses at 8192
+            chat_max_tokens = 24576 if effective_thinking in ("HIGH", "XHIGH") else 16384
+            cfg = build_gemini_generation_config(model_name, effective_thinking, "application/json", max_output_tokens=chat_max_tokens)
             payload = {
                 "contents": [{"parts": chat_parts}],
                 "generationConfig": cfg
@@ -1496,11 +1671,41 @@ ODPOVĚZ VÝHRADNĚ VE FORMÁTU PŘÍSNÉHO JSON S TOUTO STRUKTUROU:
                             resp = await client.post(gemini_url, json=text_payload)
                         if resp.status_code == 200:
                             data = resp.json()
+                            chat_resp_meta = format_gemini_response_meta(data)
                             raw_text, extract_err = extract_gemini_response_text(data)
                             if extract_err or not raw_text:
-                                last_error = f"{model_name} ({tier_name}): {extract_err or 'Prázdný text'}"
+                                last_error = sanitize_ai_log_text(f"{model_name} ({tier_name}): {extract_err or 'Prázdný text'}")
+                                log_event(
+                                    level="WARNING",
+                                    category="ai",
+                                    user_id=log_uid,
+                                    user_name=log_uname,
+                                    action="ai_chat_attempt_failed",
+                                    details=f"Chat protokol #{proto_id} | pokus {attempt+1}/{max_attempts} | {model_name} ({tier_name}, thinking={effective_thinking}) selhal: {last_error}" + (f" [{chat_resp_meta}]" if chat_resp_meta else "")
+                                )
                                 continue
-                            raw_response = robust_json_loads(raw_text)
+                            try:
+                                raw_response = robust_json_loads(raw_text)
+                            except ValueError as json_err:
+                                finish_reason = None
+                                try:
+                                    finish_reason = data.get("candidates", [{}])[0].get("finishReason")
+                                except Exception:
+                                    pass
+                                trunc_note = " [odpověď useknuta limitem MAX_TOKENS]" if finish_reason == "MAX_TOKENS" else ""
+                                last_error = sanitize_ai_log_text(f"Model {model_name} ({tier_name} klíč) vrátil neplatný JSON{trunc_note}: {json_err}")
+                                log_event(
+                                    level="WARNING",
+                                    category="ai",
+                                    user_id=log_uid,
+                                    user_name=log_uname,
+                                    action="ai_chat_attempt_failed",
+                                    details=f"Chat protokol #{proto_id} | pokus {attempt+1}/{max_attempts} | {model_name} ({tier_name}, thinking={effective_thinking}) selhal: {last_error}" + (f" [{chat_resp_meta}]" if chat_resp_meta else "")
+                                )
+                                if attempt == 0 and max_attempts > 1 and finish_reason != "MAX_TOKENS":
+                                    await asyncio.sleep(0.8 + random.uniform(0.1, 0.3))
+                                    continue
+                                break
                             successful_model = model_name
                             key_tier_used = tier_name
                             thinking_level_used = cfg.get("thinkingConfig", {}).get("thinkingLevel") or effective_thinking
@@ -1511,7 +1716,7 @@ ODPOVĚZ VÝHRADNĚ VE FORMÁTU PŘÍSNÉHO JSON S TOUTO STRUKTUROU:
                             if tier_name == "paid" and len(key_tiers) > 1 and not is_paid_only_gemini_model(preferred_model):
                                 notes.append("Placený API klíč (Paid tier fallback)")
                             if model_name != preferred_model and not paid_skip_note:
-                                notes.append(f"Záložní model '{model_name}' (místo '{preferred_model}')")
+                                notes.append(f"Záložní model '{model_name}' (požadovaný '{preferred_model}' selhal: {last_error})")
                             fallback_note = "; ".join(notes) if notes else None
                             break
                         elif resp.status_code in [503, 429]:
@@ -1520,7 +1725,15 @@ ODPOVĚZ VÝHRADNĚ VE FORMÁTU PŘÍSNÉHO JSON S TOUTO STRUKTUROU:
                                 err_msg = resp.json().get("error", {}).get("message", "")
                             except Exception:
                                 err_msg = resp.text[:200]
-                            last_error = f"Model {model_name} ({tier_name} klíč) vrátil HTTP {resp.status_code} ({err_msg or ('model je dočasně přetížen' if resp.status_code == 503 else 'vyčerpaný limit kvóty')})"
+                            last_error = sanitize_ai_log_text(f"Model {model_name} ({tier_name} klíč) vrátil HTTP {resp.status_code} ({err_msg or ('model je dočasně přetížen' if resp.status_code == 503 else 'vyčerpaný limit kvóty')})")
+                            log_event(
+                                level="WARNING",
+                                category="ai",
+                                user_id=log_uid,
+                                user_name=log_uname,
+                                action="ai_chat_attempt_failed",
+                                details=f"Chat protokol #{proto_id} | pokus {attempt+1}/{max_attempts} | {model_name} ({tier_name}, thinking={effective_thinking}) selhal: {last_error}"
+                            )
                             if attempt == 0 and max_attempts > 1:
                                 await asyncio.sleep(1.0 + random.uniform(0.1, 0.4))
                                 continue
@@ -1531,14 +1744,30 @@ ODPOVĚZ VÝHRADNĚ VE FORMÁTU PŘÍSNÉHO JSON S TOUTO STRUKTUROU:
                                 err_msg = resp.json().get("error", {}).get("message", "")
                             except Exception:
                                 err_msg = resp.text[:300]
-                            last_error = f"Model {model_name} ({tier_name} klíč) vrátil HTTP {resp.status_code}: {err_msg}"
+                            last_error = sanitize_ai_log_text(f"Model {model_name} ({tier_name} klíč) vrátil HTTP {resp.status_code}: {err_msg}")
+                            log_event(
+                                level="WARNING",
+                                category="ai",
+                                user_id=log_uid,
+                                user_name=log_uname,
+                                action="ai_chat_attempt_failed",
+                                details=f"Chat protokol #{proto_id} | pokus {attempt+1}/{max_attempts} | {model_name} ({tier_name}, thinking={effective_thinking}) selhal: {last_error}"
+                            )
                             break
                 except Exception as e:
-                    err_msg = str(e).strip() or type(e).__name__
+                    err_msg = sanitize_ai_log_text(str(e).strip() or type(e).__name__)
                     is_timeout = isinstance(e, httpx.TimeoutException)
                     if is_timeout:
                         err_msg = f"vypršel časový limit (timeout po {int(chat_timeout)} s)"
                     last_error = f"Model {model_name} ({tier_name} klíč) selhal na chybě spojení ({err_msg})"
+                    log_event(
+                        level="WARNING",
+                        category="ai",
+                        user_id=log_uid,
+                        user_name=log_uname,
+                        action="ai_chat_attempt_failed",
+                        details=f"Chat protokol #{proto_id} | pokus {attempt+1}/{max_attempts} | {model_name} ({tier_name}, thinking={effective_thinking}) selhal: {last_error}"
+                    )
                     if not is_timeout and attempt == 0 and max_attempts > 1:
                         await asyncio.sleep(0.8 + random.uniform(0.1, 0.3))
                         continue
@@ -1549,10 +1778,12 @@ ODPOVĚZ VÝHRADNĚ VE FORMÁTU PŘÍSNÉHO JSON S TOUTO STRUKTUROU:
     if not raw_response or not isinstance(raw_response, dict):
         conn.close()
         models_str = ", ".join(models_to_try) if models_to_try else "žádný model"
-        err_final = f"AI asistent neodpověděl. Zkoušené modely ({models_str}) selhaly: {last_error or 'Neznámá chyba'}"
+        err_final = sanitize_ai_log_text(f"AI asistent neodpověděl. Zkoušené modely ({models_str}) selhaly: {last_error or 'Neznámá chyba'}")
         log_event(
             level="ERROR",
             category="ai",
+            user_id=user.get("id") if isinstance(user, dict) else None,
+            user_name=user.get("username") if isinstance(user, dict) else None,
             action="ai_chat_failed",
             details=f"Selhání AI chatu pro protokol #{proto_id}: {err_final}"
         )
@@ -1570,11 +1801,24 @@ ODPOVĚZ VÝHRADNĚ VE FORMÁTU PŘÍSNÉHO JSON S TOUTO STRUKTUROU:
         resolved = resolve_single_annotation(a, doc, i, proto_id, proposal_id=prop_id)
         resolved_annots.append(resolved)
 
+    meta_bits = []
+    if key_tier_used:
+        meta_bits.append(f"klíč={key_tier_used}")
+    if thinking_level_used:
+        meta_bits.append(f"thinking={thinking_level_used}")
+    if provider != "openai_compatible" and chat_resp_meta:
+        meta_bits.append(chat_resp_meta)
+    meta_str = f" [{', '.join(meta_bits)}]" if meta_bits else ""
+    fb_str = f" | Fallback: {fallback_note}" if fallback_note else ""
     log_event(
         level="INFO",
         category="ai",
+        user_id=user.get("id") if isinstance(user, dict) else None,
+        user_name=user.get("username") if isinstance(user, dict) else None,
         action="ai_chat_response",
-        details=f"Odpověď z modelu {successful_model} pro protokol #{proto_id}: {reply_text[:140]} (návrhů anotací: {len(resolved_annots)})"
+        details=sanitize_ai_log_text(
+            f"Odpověď z modelu {successful_model}{meta_str} pro protokol #{proto_id} (návrhů anotací: {len(resolved_annots)}){fb_str} | {reply_text[:200]}"
+        )
     )
 
     # Append to chat history
