@@ -1072,10 +1072,14 @@ const App = {
       const resp = await fetch('/api/settings/ai');
       if (resp.ok) {
         const data = await resp.json();
+        this.aiSettings = data;
         const hasKey = !!(data.has_key || data.has_free_key || data.has_paid_key || data.has_openai_key || (data.gemini_api_key && data.gemini_api_key.trim().length > 0) || (data.gemini_api_key_paid && data.gemini_api_key_paid.trim().length > 0));
         const warnBanner = document.getElementById('ai-drawer-key-warning');
         if (warnBanner) {
           warnBanner.style.display = hasKey ? 'none' : 'flex';
+        }
+        if (!this.currentAIResult) {
+          this.updateAllAIModelBadges();
         }
         return hasKey;
       }
@@ -1762,6 +1766,12 @@ const App = {
     this.stopAIPolling(true);
     const fallbackCont = document.getElementById('ai-drawer-fallback-container');
     if (fallbackCont) fallbackCont.style.display = 'none';
+    const drawerModelSel = document.getElementById('ai-drawer-model-select');
+    if (drawerModelSel) drawerModelSel.value = '';
+    const chatThinkBadge = document.getElementById('ai-chat-thinking-badge');
+    if (chatThinkBadge) chatThinkBadge.style.display = 'none';
+    const chatTierBadge = document.getElementById('ai-chat-tier-badge');
+    if (chatTierBadge) chatTierBadge.style.display = 'none';
     try {
       this.setAIResult(null);
       const resp = await fetch(`/api/protocols/${protoId}`);
@@ -3932,6 +3942,7 @@ const App = {
       if (thinkBadge) thinkBadge.style.display = 'none';
       const tierBadge = document.getElementById('ai-proposals-tier-badge');
       if (tierBadge) tierBadge.style.display = 'none';
+      this.updateAllAIModelBadges();
       return;
     }
     this.currentAIResult = data;
@@ -3983,6 +3994,12 @@ const App = {
       }
     }
 
+    if (data.model_used) {
+      this.updateAllAIModelBadges(data.model_used);
+    } else {
+      this.updateAllAIModelBadges();
+    }
+
     this.updateAIDrawerLists();
   },
 
@@ -4032,9 +4049,14 @@ const App = {
     try {
       const thinkingSelect = document.getElementById('ai-drawer-thinking-select');
       const thinkingLevel = thinkingSelect ? thinkingSelect.value : '';
+      const modelSelect = document.getElementById('ai-drawer-model-select');
+      const modelOverride = modelSelect ? modelSelect.value : '';
       let url = `/api/protocols/${protoId}/ai-analyze?mode=${mode}&background=true`;
       if (thinkingLevel) {
         url += `&thinking_level=${encodeURIComponent(thinkingLevel)}`;
+      }
+      if (modelOverride) {
+        url += `&model=${encodeURIComponent(modelOverride)}`;
       }
 
       const resp = await fetch(url, { method: 'POST' });
@@ -5075,8 +5097,8 @@ const App = {
       });
       if (resp.ok) {
         this.showToast("Nastavení AI asistenta uloženo!");
-        this.loadAISettings();
-        this.checkAIKeyStatus();
+        await this.loadAISettings();
+        await this.checkAIKeyStatus();
       } else {
         const err = await resp.json();
         await AppModal.alert({ title: "Chyba", message: err.detail || "Chyba při ukládání nastavení AI." });

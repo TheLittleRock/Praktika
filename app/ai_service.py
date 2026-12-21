@@ -680,6 +680,7 @@ async def run_background_ai_analysis(
     proto_id: int,
     mode: str = "merge",
     custom_key: Optional[str] = None,
+    custom_model: Optional[str] = None,
     language: Optional[str] = None,
     thinking_level: Optional[str] = None,
     user: Optional[dict] = None
@@ -696,6 +697,7 @@ async def run_background_ai_analysis(
         res = await analyze_protocol(
             proto_id,
             custom_key=custom_key,
+            custom_model=custom_model,
             language=language,
             user=user,
             thinking_level=thinking_level

@@ -2003,12 +2003,14 @@ async def ai_analyze_protocol_endpoint(
     mode: str = "merge",
     language: Optional[str] = None,
     thinking_level: Optional[str] = None,
+    model: Optional[str] = None,
     background: bool = True,
     user: dict = Depends(get_current_user)
 ):
     try:
         # Let get_key_tiers_to_try(user) resolve user/global free+paid keys according to gemini_key_mode
         custom_key = None
+        custom_model = (model or "").strip() or None
 
         # Verify protocol exists
         conn = get_db()
@@ -2029,6 +2031,7 @@ async def ai_analyze_protocol_endpoint(
                 proto_id=proto_id,
                 mode=mode,
                 custom_key=custom_key,
+                custom_model=custom_model,
                 language=language,
                 thinking_level=thinking_level,
                 user=user
@@ -2041,7 +2044,7 @@ async def ai_analyze_protocol_endpoint(
 
         conn.close()
 
-        result = await analyze_protocol(proto_id, custom_key=custom_key, language=language, user=user, thinking_level=thinking_level)
+        result = await analyze_protocol(proto_id, custom_key=custom_key, custom_model=custom_model, language=language, user=user, thinking_level=thinking_level)
         
         # Persist to database so proposals are never lost on reload
         conn = get_db()
