@@ -1762,6 +1762,8 @@ const App = {
     this.stopAIPolling(true);
     const fallbackCont = document.getElementById('ai-drawer-fallback-container');
     if (fallbackCont) fallbackCont.style.display = 'none';
+    const drawerModelSel = document.getElementById('ai-drawer-model-select');
+    if (drawerModelSel) drawerModelSel.value = '';
     try {
       this.setAIResult(null);
       const resp = await fetch(`/api/protocols/${protoId}`);
@@ -4032,9 +4034,14 @@ const App = {
     try {
       const thinkingSelect = document.getElementById('ai-drawer-thinking-select');
       const thinkingLevel = thinkingSelect ? thinkingSelect.value : '';
+      const modelSelect = document.getElementById('ai-drawer-model-select');
+      const modelOverride = modelSelect ? modelSelect.value : '';
       let url = `/api/protocols/${protoId}/ai-analyze?mode=${mode}&background=true`;
       if (thinkingLevel) {
         url += `&thinking_level=${encodeURIComponent(thinkingLevel)}`;
+      }
+      if (modelOverride) {
+        url += `&model=${encodeURIComponent(modelOverride)}`;
       }
 
       const resp = await fetch(url, { method: 'POST' });

@@ -198,10 +198,15 @@ class TestV2246Improvements(unittest.TestCase):
         self.assertIsNone(get_ai_progress(proto_id))
 
         root = Path(__file__).resolve().parent.parent
+        html = (root / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="ai-drawer-model-select"', html)
+
         app_js = (root / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
         self.assertIn("stopAIPolling", app_js)
         self.assertIn("data.progress.elapsed_seconds", app_js)
         self.assertIn("data.progress.stage_label", app_js)
+        self.assertIn("ai-drawer-model-select", app_js)
+        self.assertIn("&model=", app_js)
 
 if __name__ == "__main__":
     unittest.main()
