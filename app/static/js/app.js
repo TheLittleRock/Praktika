@@ -1397,6 +1397,7 @@ const App = {
     let startedAtMs = Date.now();
     let hasServerTime = false;
     let currentStageLabel = 'Probíhá hloubková analýza protokolu pomocí AI...';
+    let runningMeta = '';
     let secondsElapsed = 0;
 
     const renderProgress = () => {
@@ -1404,7 +1405,10 @@ const App = {
       secondsElapsed = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
       const sumText = document.getElementById('ai-drawer-summary-text');
       if (sumText) {
-        sumText.innerHTML = `<em>${this.escape(currentStageLabel)}</em> <span id="ai-timer-count" style="font-weight:600; color:var(--primary); font-family:'JetBrains Mono'; margin-left:6px;">(${secondsElapsed}s)</span>`;
+        const metaBadge = runningMeta
+          ? `<div style="margin-bottom:4px;"><span style="display:inline-block; font-size:0.68rem; font-family:'JetBrains Mono',monospace; font-weight:700; padding:1px 6px; border-radius:4px; background:rgba(99,102,241,0.14); color:var(--primary);">⏳ Probíhá: ${this.escape(runningMeta)}</span></div>`
+          : '';
+        sumText.innerHTML = `${metaBadge}<em>${this.escape(currentStageLabel)}</em> <span id="ai-timer-count" style="font-weight:600; color:var(--primary); font-family:'JetBrains Mono'; margin-left:6px;">(${secondsElapsed}s)</span>`;
       }
     };
 
@@ -1460,15 +1464,17 @@ const App = {
           if (data.progress.stage_label) {
             currentStageLabel = data.progress.stage_label;
           }
+          const metaParts = [];
+          if (data.progress.model) metaParts.push(this.formatModelDisplayName(data.progress.model));
+          if (data.progress.thinking_level) metaParts.push(data.progress.thinking_level);
+          if (data.progress.key_tier) metaParts.push(String(data.progress.key_tier).toUpperCase());
+          runningMeta = metaParts.join(' · ');
           renderProgress();
         } else if (data.status === 'ready' && data.proposals) {
           this.stopAIPolling(true);
           this.currentProtocol.ai_proposals = data.proposals;
           this.currentProtocol.ai_status = 'ready';
           this.setAIResult(data.proposals);
-          if (data.proposals.model_used) {
-            this.updateAllAIModelBadges(data.proposals.model_used);
-          }
           if (window.PDFStudio) {
             window.PDFStudio.setAIProposals(data.proposals.annotations || []);
             window.PDFStudio.renderAIProposals();
@@ -1768,10 +1774,13 @@ const App = {
     if (fallbackCont) fallbackCont.style.display = 'none';
     const drawerModelSel = document.getElementById('ai-drawer-model-select');
     if (drawerModelSel) drawerModelSel.value = '';
+    const drawerThinkSel = document.getElementById('ai-drawer-thinking-select');
+    if (drawerThinkSel) drawerThinkSel.value = '';
     const chatThinkBadge = document.getElementById('ai-chat-thinking-badge');
     if (chatThinkBadge) chatThinkBadge.style.display = 'none';
     const chatTierBadge = document.getElementById('ai-chat-tier-badge');
     if (chatTierBadge) chatTierBadge.style.display = 'none';
+    this.updateConfiguredAIBadge();
     try {
       this.setAIResult(null);
       const resp = await fetch(`/api/protocols/${protoId}`);
@@ -3938,11 +3947,16 @@ const App = {
       if (tabProposalsCount) tabProposalsCount.textContent = '0';
       const fallbackCont = document.getElementById('ai-drawer-fallback-container');
       if (fallbackCont) { fallbackCont.innerHTML = ''; fallbackCont.style.display = 'none'; }
+      const propBadge = document.getElementById('ai-proposals-model-badge');
+      if (propBadge) {
+        propBadge.textContent = '—';
+        propBadge.title = 'Protokol zatím nebyl analyzován';
+      }
       const thinkBadge = document.getElementById('ai-proposals-thinking-badge');
       if (thinkBadge) thinkBadge.style.display = 'none';
       const tierBadge = document.getElementById('ai-proposals-tier-badge');
       if (tierBadge) tierBadge.style.display = 'none';
-      this.updateAllAIModelBadges();
+      this.updateConfiguredAIBadge();
       return;
     }
     this.currentAIResult = data;
@@ -3994,11 +4008,13 @@ const App = {
       }
     }
 
-    if (data.model_used) {
-      this.updateAllAIModelBadges(data.model_used);
-    } else {
-      this.updateAllAIModelBadges();
+    const propBadge = document.getElementById('ai-proposals-model-badge');
+    if (propBadge) {
+      const usedDisplay = data.model_used ? this.formatModelDisplayName(data.model_used) : '—';
+      propBadge.textContent = usedDisplay;
+      propBadge.title = data.model_used ? `Model použitý pro tuto analýzu: ${data.model_used}` : 'Model neuveden';
     }
+    this.updateConfiguredAIBadge();
 
     this.updateAIDrawerLists();
   },
@@ -4100,10 +4116,17 @@ const App = {
     }
   },
 
-  getActiveAIModelName() {
-    if (this.currentAIResult && this.currentAIResult.model_used) {
-      return this.currentAIResult.model_used;
+  formatModelDisplayName(rawName) {
+    let display = String(rawName || '').trim();
+    if (display.startsWith('Google Gemini (')) {
+      display = display.replace('Google Gemini (', '').replace(/\)$/, '');
+    } else if (display.startsWith('OpenAI-Compatible (')) {
+      display = display.replace('OpenAI-Compatible (', '').replace(/\)$/, '');
     }
+    return display || 'gemini-4-hydrogen';
+  },
+
+  getConfiguredAIModelName() {
     if (this.aiSettings) {
       if (this.aiSettings.ai_provider === 'openai_compatible') {
         return this.aiSettings.openai_model || 'llama-3.3-70b-versatile';
@@ -4120,29 +4143,61 @@ const App = {
     return 'gemini-4-hydrogen';
   },
 
-  updateAllAIModelBadges(modelName) {
-    const rawName = modelName || this.getActiveAIModelName();
-    let display = rawName;
-    if (display.startsWith('Google Gemini (')) {
-      display = display.replace('Google Gemini (', '').replace(')', '');
-    } else if (display.startsWith('OpenAI-Compatible (')) {
-      display = display.replace('OpenAI-Compatible (', '').replace(')', '');
-    }
+  getActiveAIModelName() {
+    return this.getConfiguredAIModelName();
+  },
+
+  updateConfiguredAIBadge() {
+    const globalModel = this.formatModelDisplayName(this.getConfiguredAIModelName());
+    const globalThinking = (this.aiSettings && this.aiSettings.gemini_thinking_level) || 'LOW';
+    const keyMode = (this.aiSettings && this.aiSettings.gemini_key_mode) || '';
+
+    const overrideModel = document.getElementById('ai-drawer-model-select')?.value || '';
+    const overrideThinking = document.getElementById('ai-drawer-thinking-select')?.value || '';
+
+    const effectiveModel = overrideModel ? this.formatModelDisplayName(overrideModel) : globalModel;
+    const effectiveThinking = overrideThinking || globalThinking;
+    const isOverridden = !!(overrideModel || overrideThinking);
+
+    const keyModeShort = keyMode === 'paid_only' ? 'PAID' : (keyMode === 'free_only' ? 'FREE' : (keyMode === 'free_then_paid' ? 'FREE→PAID' : ''));
+    const paidOnlyModels = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-helium'];
+    const effectiveTierHint = paidOnlyModels.some(pm => effectiveModel.toLowerCase().includes(pm)) ? 'PAID' : keyModeShort;
+
     const drawerBadge = document.getElementById('ai-drawer-model-badge');
     if (drawerBadge) {
-      drawerBadge.textContent = display;
-      drawerBadge.title = `Aktivní AI model: ${rawName}`;
+      const prefix = isOverridden ? 'Přepsáno' : 'Nastaveno';
+      const parts = [effectiveModel, effectiveThinking];
+      if (effectiveTierHint) parts.push(effectiveTierHint);
+      drawerBadge.textContent = `${prefix}: ${parts.join(' · ')}`;
+      drawerBadge.style.color = isOverridden ? 'var(--primary)' : 'var(--text-muted)';
+      drawerBadge.title = isOverridden
+        ? `Pro další analýzu tohoto protokolu bude použito: ${parts.join(' · ')} (globální nastavení: ${globalModel} · ${globalThinking})`
+        : `Aktuální globální nastavení pro další spuštění: ${parts.join(' · ')}`;
     }
+
+    const chatSelModel = document.getElementById('ai-chat-model-select')?.value || '';
     const chatBadge = document.getElementById('ai-chat-model-badge');
     if (chatBadge) {
-      chatBadge.textContent = display;
-      chatBadge.title = `Model v chatu: ${rawName}`;
+      const chatDisplay = chatSelModel ? this.formatModelDisplayName(chatSelModel) : globalModel;
+      chatBadge.textContent = chatDisplay;
+      chatBadge.title = chatSelModel ? `Vybraný model pro chat: ${chatDisplay}` : `Výchozí model z nastavení: ${chatDisplay}`;
     }
-    const propBadge = document.getElementById('ai-proposals-model-badge');
-    if (propBadge) {
-      propBadge.textContent = display;
-      propBadge.title = `Model pro hodnocení: ${rawName}`;
+  },
+
+  updateAllAIModelBadges(modelName) {
+    // Keep backward compatibility: update configured drawer/chat badges without overwriting historical proposal model
+    if (modelName) {
+      const display = this.formatModelDisplayName(modelName);
+      const propBadge = document.getElementById('ai-proposals-model-badge');
+      if (propBadge && this.currentAIResult && this.currentAIResult.model_used) {
+        propBadge.textContent = this.formatModelDisplayName(this.currentAIResult.model_used);
+      }
+      const chatBadge = document.getElementById('ai-chat-model-badge');
+      if (chatBadge && !document.getElementById('ai-chat-model-select')?.value) {
+        chatBadge.textContent = display;
+      }
     }
+    this.updateConfiguredAIBadge();
   },
 
   toggleAIDrawer() {
@@ -4486,6 +4541,7 @@ const App = {
         localStorage.removeItem('praktika_ai_chat_model');
       }
     } catch (e) {}
+    this.updateConfiguredAIBadge();
   },
 
   restoreAIChatModelPreference() {
@@ -4497,6 +4553,7 @@ const App = {
         sel.value = saved;
       }
     } catch (e) {}
+    this.updateConfiguredAIBadge();
   },
 
   async loadAIChatHistory(protoId) {
@@ -4745,7 +4802,12 @@ const App = {
       const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
       if (resData.model_used || resData.model) {
-        this.updateAllAIModelBadges(resData.model_used || resData.model);
+        const chatBadge = document.getElementById('ai-chat-model-badge');
+        if (chatBadge) {
+          const usedChatModel = this.formatModelDisplayName(resData.model_used || resData.model);
+          chatBadge.textContent = usedChatModel;
+          chatBadge.title = `Model použitý pro poslední odpověď v chatu: ${resData.model_used || resData.model}`;
+        }
       }
 
       const chatThinkBadge = document.getElementById('ai-chat-thinking-badge');

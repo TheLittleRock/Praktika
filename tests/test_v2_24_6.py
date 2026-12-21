@@ -179,20 +179,24 @@ class TestV2246Improvements(unittest.TestCase):
         clear_ai_progress(proto_id)
         self.assertIsNone(get_ai_progress(proto_id))
 
-        set_ai_progress(proto_id, "calling_model", "Čekám na odpověď...", model="gemini-4-neon", attempt=1, reset_timer=True)
+        set_ai_progress(proto_id, "calling_model", "Čekám na odpověď...", model="gemini-4-neon", attempt=1, thinking_level="MEDIUM", key_tier="paid", reset_timer=True)
         p1 = get_ai_progress(proto_id)
         self.assertIsNotNone(p1)
         self.assertEqual(p1["stage"], "calling_model")
         self.assertEqual(p1["model"], "gemini-4-neon")
+        self.assertEqual(p1["thinking_level"], "MEDIUM")
+        self.assertEqual(p1["key_tier"], "paid")
         self.assertGreaterEqual(p1["elapsed_seconds"], 0)
         first_started = p1["started_at"]
 
-        # Updating stage without reset_timer must preserve started_at
+        # Updating stage without reset_timer must preserve started_at, model, thinking_level, key_tier
         set_ai_progress(proto_id, "parsing_json", "Odpověď přijata, parsuji JSON...")
         p2 = get_ai_progress(proto_id)
         self.assertEqual(p2["stage"], "parsing_json")
         self.assertEqual(p2["started_at"], first_started)
         self.assertEqual(p2["model"], "gemini-4-neon")
+        self.assertEqual(p2["thinking_level"], "MEDIUM")
+        self.assertEqual(p2["key_tier"], "paid")
 
         clear_ai_progress(proto_id)
         self.assertIsNone(get_ai_progress(proto_id))
@@ -200,9 +204,12 @@ class TestV2246Improvements(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         html = (root / "app" / "templates" / "index.html").read_text(encoding="utf-8")
         self.assertIn('id="ai-drawer-model-select"', html)
+        self.assertIn("Použito:", html)
 
         app_js = (root / "app" / "static" / "js" / "app.js").read_text(encoding="utf-8")
         self.assertIn("stopAIPolling", app_js)
+        self.assertIn("updateConfiguredAIBadge", app_js)
+        self.assertIn("⏳ Probíhá:", app_js)
         self.assertIn("data.progress.elapsed_seconds", app_js)
         self.assertIn("data.progress.stage_label", app_js)
         self.assertIn("ai-drawer-model-select", app_js)

@@ -409,6 +409,8 @@ def set_ai_progress(
     stage_label: str,
     model: Optional[str] = None,
     attempt: Optional[int] = None,
+    thinking_level: Optional[str] = None,
+    key_tier: Optional[str] = None,
     reset_timer: bool = False
 ) -> None:
     now = time.time()
@@ -419,6 +421,8 @@ def set_ai_progress(
         "stage_label": stage_label,
         "model": model or (prev.get("model") if prev and not reset_timer else None),
         "attempt": attempt if attempt is not None else (prev.get("attempt") if prev and not reset_timer else None),
+        "thinking_level": thinking_level or (prev.get("thinking_level") if prev and not reset_timer else None),
+        "key_tier": key_tier or (prev.get("key_tier") if prev and not reset_timer else None),
         "started_at": started_at,
         "updated_at": now,
     }
@@ -433,6 +437,8 @@ def get_ai_progress(proto_id: int) -> Optional[Dict[str, Any]]:
         "stage_label": info.get("stage_label", "Probíhá analýza protokolu..."),
         "model": info.get("model"),
         "attempt": info.get("attempt"),
+        "thinking_level": info.get("thinking_level"),
+        "key_tier": info.get("key_tier"),
         "started_at": info.get("started_at"),
         "elapsed_seconds": elapsed,
     }
@@ -1060,12 +1066,15 @@ ZÁVAZNÁ PRAVIDLA:
             try:
                 attempt_suffix = f" (pokus {attempt+1}/{max_attempts})" if max_attempts > 1 and attempt > 0 else ""
                 fb_prefix = "Záložní model " if model_name != preferred_model else "Model "
+                clamped_thinking = cfg.get("thinkingConfig", {}).get("thinkingLevel") or effective_thinking
                 set_ai_progress(
                     proto_id,
                     "calling_model",
-                    f"Čekám na odpověď: {fb_prefix}{model_name} ({tier_name}, {effective_thinking}){attempt_suffix}...",
+                    f"Čekám na odpověď: {fb_prefix}{model_name} ({tier_name.upper()}, {clamped_thinking}){attempt_suffix}...",
                     model=model_name,
-                    attempt=attempt + 1
+                    attempt=attempt + 1,
+                    thinking_level=clamped_thinking,
+                    key_tier=tier_name
                 )
                 async with httpx.AsyncClient(timeout=analysis_timeout) as client:
                     resp = await client.post(gemini_url, json=payload)

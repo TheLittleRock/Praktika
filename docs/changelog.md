@@ -4,6 +4,17 @@ Všechny významné změny v projektu **Praktika Evaluation Studio** jsou zaznam
 
 Formát vychází ze standardu [Keep a Changelog](https://keepachangelog.com/cs/1.0.0/) a projekt dodržuje [Sémantické verzování](https://semver.org/lang/cs/).
 
+## [2.25.0] - 2026-12-21
+
+### ✨ Přehledné rozlišení nastaveného, běžícího a použitého AI modelu (v2.25.0)
+
+- **Oddělení tří stavů modelu a hloubky uvažování v AI panelu**:
+  - **Nastaveno / Přepsáno (hlavička panelu `#ai-drawer-model-badge`)**: vždy zobrazuje přesný model, hloubku uvažování a režim klíče (`PAID`/`FREE`/`FREE→PAID`), které se použijí při dalším spuštění analýzy (okamžitě reaguje na změny v Globálním nastavení i na lokální přepis v nabídce `▾`). Historický výsledek protokolu tento štítek nikdy nepřepisuje.
+  - **Použito (karta souhrnu `#ai-proposals-model-badge`)**: vždy zobrazuje přesný model, hloubku uvažování a klíč (`PAID`/`FREE`), kterým byla skutečně vygenerována uložená analýza aktuálního protokolu (nebo `—`, pokud protokol zatím analyzován nebyl).
+  - **Probíhá (živý indikátor během analýzy)**: při probíhající analýze zobrazuje živý štítek `⏳ Probíhá: <model> · <thinking> · <PAID/FREE>` synchronizovaný ze serveru včetně případného přepnutí na záložní model a skutečného uplynulého času.
+- **Reset lokálního přepisu hloubky uvažování při přepnutí protokolu**: `openStudio()` nově resetuje oba přepínače (`#ai-drawer-model-select` i `#ai-drawer-thinking-select`) zpět na *„Podle nastavení“*.
+- **Izolace hlavičky AI chatu**: odpověď z AI chatu aktualizuje pouze štítek chatu (`#ai-chat-model-badge`), nikoliv štítek analýzy protokolu ani hlavičku nastavení.
+
 ## [2.24.9] - 2026-12-21
 
 ### 🔧 Přepínání modelu u protokolu a oprava aktualizace AI štítků (v2.24.9)

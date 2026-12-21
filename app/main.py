@@ -2024,7 +2024,16 @@ async def ai_analyze_protocol_endpoint(
             cur.execute("UPDATE protocols SET ai_status = 'analyzing' WHERE id = ?", (proto_id,))
             conn.commit()
             conn.close()
-            set_ai_progress(proto_id, "preparing", "Spouštím AI analýzu na pozadí...", reset_timer=True)
+            init_model = custom_model or get_ai_setting("gemini_model") or get_ai_setting("ai_model", "gemini-4-hydrogen")
+            init_thinking = (thinking_level or get_gemini_thinking_level("analysis")).strip().upper()
+            set_ai_progress(
+                proto_id,
+                "preparing",
+                f"Spouštím AI analýzu ({init_model}, {init_thinking})...",
+                model=init_model,
+                thinking_level=init_thinking,
+                reset_timer=True
+            )
 
             # Run in background to prevent Cloudflare 524 timeouts
             asyncio.create_task(run_background_ai_analysis(

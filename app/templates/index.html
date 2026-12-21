@@ -486,7 +486,7 @@
                     </button>
                     <div style="border-top:1px solid var(--border); margin:4px 0; padding:4px 8px 2px;">
                       <div style="font-size:0.67rem; color:var(--text-muted); font-weight:700; margin-bottom:2px;">HLOUBKA UVAŽOVÁNÍ:</div>
-                      <select id="ai-drawer-thinking-select" class="form-control" style="font-size:0.72rem; padding:2px 4px; height:26px;">
+                      <select id="ai-drawer-thinking-select" class="form-control" style="font-size:0.72rem; padding:2px 4px; height:26px;" onchange="App.updateConfiguredAIBadge()">
                         <option value="">Podle nastavení</option>
                         <option value="MINIMAL">Minimal (nejrychlejší)</option>
                         <option value="LOW">Low</option>
@@ -495,7 +495,7 @@
                         <option value="XHIGH">XHigh (nejhlubší)</option>
                       </select>
                       <div style="font-size:0.67rem; color:var(--text-muted); font-weight:700; margin:6px 0 2px;">MODEL PRO ANALÝZU:</div>
-                      <select id="ai-drawer-model-select" class="form-control" style="font-size:0.72rem; padding:2px 4px; height:26px;" title="Přepsat globální model pro tuto analýzu (výchozí = respektuje Nastavení)">
+                      <select id="ai-drawer-model-select" class="form-control" style="font-size:0.72rem; padding:2px 4px; height:26px;" title="Přepsat globální model pro tuto analýzu (výchozí = respektuje Nastavení)" onchange="App.updateConfiguredAIBadge()">
                         <option value="">Podle nastavení</option>
                         <option value="gemini-4-neon">Gemini 4 Neon (Paid)</option>
                         <option value="gemini-4-carbon">Gemini 4 Carbon (Paid)</option>
@@ -535,7 +535,8 @@
                 <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px; flex-wrap:wrap; gap:4px;">
                   <span style="font-weight:700; font-size:0.82rem;">Souhrn hodnocení AI:</span>
                   <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
-                    <span id="ai-proposals-model-badge" style="font-size:0.68rem; font-family:'JetBrains Mono',monospace; color:var(--text-muted);">gemini-4-hydrogen</span>
+                    <span style="font-size:0.65rem; color:var(--text-muted);">Použito:</span>
+                    <span id="ai-proposals-model-badge" style="font-size:0.68rem; font-family:'JetBrains Mono',monospace; color:var(--text-muted);">—</span>
                     <span id="ai-proposals-thinking-badge" class="badge" style="font-size:0.65rem; font-family:'JetBrains Mono',monospace; padding:1px 5px; border-radius:3px; background:rgba(99,102,241,0.15); color:var(--primary); display:none;">MEDIUM</span>
                     <span id="ai-proposals-tier-badge" class="badge" style="font-size:0.65rem; font-family:'JetBrains Mono',monospace; padding:1px 5px; border-radius:3px; background:rgba(16,185,129,0.15); color:var(--accent-green); display:none;">FREE</span>
                   </div>
