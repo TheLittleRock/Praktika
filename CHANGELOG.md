@@ -4,6 +4,18 @@ Všechny významné změny v projektu **Praktika Evaluation Studio** jsou zaznam
 
 Formát vychází ze standardu [Keep a Changelog](https://keepachangelog.com/cs/1.0.0/) a projekt dodržuje [Sémantické verzování](https://semver.org/lang/cs/).
 
+## [2.24.9] - 2026-12-21
+
+### 🔧 Přepínání modelu u protokolu a oprava aktualizace AI štítků (v2.24.9)
+
+- **Výběr modelu pro jednotlivou analýzu protokolu**:
+  - Do nabídky spuštění AI analýzy (`▾`) přímo pod výběr hloubky uvažování přidán přepínač **MODEL PRO ANALÝZU** (`#ai-drawer-model-select`, výchozí volba *„Podle nastavení“* respektuje globální nastavení a při otevření jiného protokolu se automaticky resetuje).
+  - Backendový endpoint `POST /api/protocols/{id}/ai-analyze` a `run_background_ai_analysis` nově přijímají volitelný parametr `model`.
+- **Oprava aktualizace štítků modelu a klíče (FREE / PAID)**:
+  - `setAIResult()` nyní vždy synchronizuje štítky modelu (`#ai-proposals-model-badge`, `#ai-drawer-model-badge`) spolu se štítky `FREE`/`PAID` a hloubky uvažování při otevření i dokončení analýzy protokolu.
+  - Při přepnutí mezi protokoly se resetují štítky `FREE`/`PAID` a hloubky uvažování v hlavičce AI chatu, aby nezůstávaly hodnoty z předchozího protokolu.
+  - `checkAIKeyStatus()` při startu ukládá `this.aiSettings` a synchronizuje zobrazený model ještě před otevřením záložky Nastavení.
+
 ## [2.24.8] - 2026-12-21
 
 ### 🚀 Novinky a opravy AI asistenta ve verzi 2.24.8
